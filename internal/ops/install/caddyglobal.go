@@ -4,6 +4,7 @@
 package install
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -37,8 +38,9 @@ type caddyGlobal struct {
 	first      int      // index of the first non-blank, non-comment line (-1: none)
 	open, end  int      // global block's `{` and matching `}` lines (-1: none)
 	email      bool     // an `email` option at depth 1
-	servers    bool     // a `servers` option at depth 1
-	protocols  string   // the `protocols` option's arguments, if any
+	servers    bool     // a `servers` option at depth 1 (any listener)
+	protocols  string   // `protocols` of a `servers` block with no listener address (all servers)
+	h3         string   // `protocols` of any `servers` block that lists h3
 	unparsable bool
 }
 
@@ -72,10 +74,15 @@ func parseCaddyGlobal(src []byte) caddyGlobal {
 	}
 	g.open = g.first
 	depth := 1
+	// The depth-1 option being read: a `servers` block applies to the
+	// listener address it names, or to every server when it names none.
+	inServers, scoped := false, false
 	for i := g.open + 1; i < len(g.lines); i++ {
 		code := strings.TrimSpace(caddyCode(g.lines[i]))
 		fields := strings.Fields(code)
 		if depth == 1 && len(fields) > 0 {
+			inServers = fields[0] == "servers"
+			scoped = inServers && len(fields) > 1 && fields[1] != "{"
 			switch fields[0] {
 			case "email":
 				g.email = true
@@ -83,10 +90,16 @@ func parseCaddyGlobal(src []byte) caddyGlobal {
 				g.servers = true
 			}
 		}
-		if len(fields) > 0 && fields[0] == "protocols" {
-			g.protocols = strings.Join(fields[1:], " ")
-			if g.protocols == "" {
-				g.protocols = "(none)"
+		if inServers && depth == 2 && len(fields) > 0 && fields[0] == "protocols" {
+			value := strings.Join(fields[1:], " ")
+			if value == "" {
+				value = "(none)"
+			}
+			if slices.Contains(fields[1:], "h3") {
+				g.h3 = value
+			}
+			if !scoped {
+				g.protocols = value
 			}
 		}
 		depth += strings.Count(code, "{") - strings.Count(code, "}")
@@ -100,12 +113,24 @@ func parseCaddyGlobal(src []byte) caddyGlobal {
 }
 
 // CaddyGlobalProtocols reports what the main Caddyfile's global options block
-// says about served protocols, with the `protocols` arguments when set.
+// says about served protocols, with the `protocols` arguments when set. Any
+// `servers` block that lists h3 wins, so HTTP/3 left on for one listener is
+// never hidden by another block. Otherwise protocols count as set only from
+// a `servers` block with no listener address, the one that covers every
+// server; listener-scoped blocks alone are reported as
+// CaddyServersWithoutProtocols, since the other listeners keep Caddy's
+// default (h1 h2 h3).
 func CaddyGlobalProtocols(src []byte) (CaddyGlobalState, string) {
 	g := parseCaddyGlobal(src)
+	return g.state()
+}
+
+func (g caddyGlobal) state() (CaddyGlobalState, string) {
 	switch {
 	case g.unparsable:
 		return CaddyUnrecognised, ""
+	case g.h3 != "":
+		return CaddyProtocolsSet, g.h3
 	case g.protocols != "":
 		return CaddyProtocolsSet, g.protocols
 	case g.servers:
@@ -126,13 +151,7 @@ func EnsureCaddyGlobals(src []byte, email string) ([]byte, CaddyGlobalState) {
 	if g.unparsable {
 		return src, CaddyUnrecognised
 	}
-	state := CaddyNoProtocols
-	switch {
-	case g.protocols != "":
-		state = CaddyProtocolsSet
-	case g.servers:
-		state = CaddyServersWithoutProtocols
-	}
+	state, _ := g.state()
 	var add strings.Builder
 	if email != "" && !g.email {
 		add.WriteString("\temail " + email + "\n")

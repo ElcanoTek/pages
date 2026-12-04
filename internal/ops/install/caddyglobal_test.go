@@ -25,9 +25,9 @@ func TestEnsureCaddyGlobals(t *testing.T) {
 			want:  "{\n\temail ops@example.org\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\nimport conf.d/*.caddy\n",
 		},
 		{
-			name: "email-only global block (pages.elcanotek.com today)",
-			in:   "{\n\temail login@elcanotek.com\n}\nhttp:// {\n    root * /usr/share/caddy\n    file_server\n}\nimport Caddyfile.d/*.caddyfile\nimport conf.d/*.caddy\n",
-			want: "{\n\temail login@elcanotek.com\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\nhttp:// {\n    root * /usr/share/caddy\n    file_server\n}\nimport Caddyfile.d/*.caddyfile\nimport conf.d/*.caddy\n",
+			name: "email-only global block (the live box's shape)",
+			in:   "{\n\temail ops@contoso.example\n}\nhttp:// {\n    root * /usr/share/caddy\n    file_server\n}\nimport Caddyfile.d/*.caddyfile\nimport conf.d/*.caddy\n",
+			want: "{\n\temail ops@contoso.example\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\nhttp:// {\n    root * /usr/share/caddy\n    file_server\n}\nimport Caddyfile.d/*.caddyfile\nimport conf.d/*.caddy\n",
 		},
 		{
 			name:  "email already set is kept, not replaced",
@@ -49,6 +49,13 @@ func TestEnsureCaddyGlobals(t *testing.T) {
 			name: "hand-written servers option left alone",
 			in:   "{\n\tservers {\n\t\ttimeouts {\n\t\t\tread_body 10s\n\t\t}\n\t}\n}\n",
 			want: "{\n\tservers {\n\t\ttimeouts {\n\t\t\tread_body 10s\n\t\t}\n\t}\n}\n",
+		},
+		{
+			// Only :80 is covered; :443 would keep h3, but the block is the
+			// operator's: left alone (bootstrap warns, doctor advises).
+			name: "listener-scoped servers option left alone",
+			in:   "{\n\tservers :80 {\n\t\tprotocols h1 h2c\n\t}\n}\n",
+			want: "{\n\tservers :80 {\n\t\tprotocols h1 h2c\n\t}\n}\n",
 		},
 		{
 			name: "one-line global block is not parsed",
@@ -97,6 +104,17 @@ func TestCaddyGlobalProtocols(t *testing.T) {
 		{"{\n\tservers {\n\t\ttrusted_proxies static private_ranges\n\t}\n}\n", CaddyServersWithoutProtocols, ""},
 		{"{ email a@b.c }\n", CaddyUnrecognised, ""},
 		{"{\n\temail a@b.c\n", CaddyUnrecognised, ""},
+		// servers options apply per listener address: h3 on any listener is
+		// reported, whatever a later block says.
+		{"{\n\tservers :443 {\n\t\tprotocols h1 h2 h3\n\t}\n\tservers :8443 {\n\t\tprotocols h1 h2\n\t}\n}\n", CaddyProtocolsSet, "h1 h2 h3"},
+		{"{\n\tservers {\n\t\tprotocols h1 h2\n\t}\n\tservers :443 {\n\t\tprotocols h1 h2 h3\n\t}\n}\n", CaddyProtocolsSet, "h1 h2 h3"},
+		// Only a listener-scoped block limits protocols: the others keep h3.
+		{"{\n\tservers :80 {\n\t\tprotocols h1 h2c\n\t}\n}\n", CaddyServersWithoutProtocols, ""},
+		// An unscoped block covers every server; a scoped one without h3
+		// beside it changes nothing.
+		{"{\n\tservers {\n\t\tprotocols h1 h2\n\t}\n\tservers :8443 {\n\t\tprotocols h1\n\t}\n}\n", CaddyProtocolsSet, "h1 h2"},
+		// `protocols` outside a servers option is not a server setting.
+		{"{\n\tlog {\n\t\tprotocols h1\n\t}\n}\n", CaddyNoProtocols, ""},
 		// A site block's own `protocols` (inside a site) is not global.
 		{"x.example {\n\tprotocols h1\n}\n", CaddyNoProtocols, ""},
 	} {
