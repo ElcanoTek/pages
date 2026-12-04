@@ -49,6 +49,7 @@ type opts struct {
 	pagesPort            string
 	euid                 int
 	caddySnippet         string
+	caddyfile            string
 	certErr              error
 	missingTools         map[string]bool
 	fromSource           bool
@@ -225,7 +226,11 @@ func doctor(t *testing.T, o opts) result {
 	snippet := filepath.Join(dir, "pages.caddy")
 	if o.caddySnippet != "" {
 		_ = os.WriteFile(snippet, []byte(o.caddySnippet), 0o644)
-		_ = os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte("import conf.d/*.caddy\n"), 0o644)
+		caddyfile := o.caddyfile
+		if caddyfile == "" {
+			caddyfile = "import conf.d/*.caddy\n"
+		}
+		_ = os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte(caddyfile), 0o644)
 	}
 	now := time.Now()
 	var out bytes.Buffer
@@ -410,6 +415,25 @@ func TestCertificates(t *testing.T) {
 		`no verifiable certificate for https://pages\.contoso\.example`)
 	must(t, doctor(t, opts{args: []string{"--check"}, caddySnippet: "pages.contoso.example {\n\ttls internal\n}\n", certErr: errors.New("x509"), euid: 1000}), 0,
 		`does not verify against public trust \(Caddy serves 'tls internal'\)`)
+}
+
+// TestCaddyProtocols — bootstrap opens only TCP 443, so doctor advises when
+// the main Caddyfile's global block leaves Caddy advertising HTTP/3, and
+// passes once it is limited to h1 h2. It only reports: Caddy is never edited
+// or reloaded.
+func TestCaddyProtocols(t *testing.T) {
+	block := "pages.contoso.example {\n\treverse_proxy 127.0.0.1:4312\n}\n"
+	for _, c := range []struct{ caddyfile, want string }{
+		{"{\n\temail ops@contoso.example\n}\nimport conf.d/*.caddy\n", `! Caddy advertises HTTP/3 but the firewall opens only TCP 443 — rerun bootstrap`},
+		{"{\n\temail ops@contoso.example\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\nimport conf.d/*.caddy\n", `✓ Caddy serves h1 h2 only \(no HTTP/3 advertised\)`},
+		{"{\n\tservers {\n\t\tprotocols h1 h2 h3\n\t}\n}\nimport conf.d/*.caddy\n", `! Caddy global protocols include h3 \(h1 h2 h3\)`},
+	} {
+		r := doctor(t, opts{args: []string{"--check"}, caddySnippet: block, caddyfile: c.caddyfile, euid: 1000})
+		must(t, r, 0, c.want)
+		if strings.Contains(r.log(), "reload") || strings.Contains(r.log(), "restart") {
+			t.Fatalf("doctor touched Caddy:\n%s", r.log())
+		}
+	}
 }
 
 func TestStaleReleaseUnderCheckFails(t *testing.T) {

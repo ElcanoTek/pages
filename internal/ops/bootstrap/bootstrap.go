@@ -26,6 +26,7 @@ package bootstrap
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -621,10 +622,7 @@ func (r *run) removeCockpit(ctx context.Context) {
 	}
 }
 
-var (
-	importLine = regexp.MustCompile(`(?m)^\s*import\s+conf\.d/`)
-	emailLine  = regexp.MustCompile(`(?m)^\s*email\s`)
-)
+var importLine = regexp.MustCompile(`(?m)^\s*import\s+conf\.d/`)
 
 func yes(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
@@ -664,15 +662,25 @@ func (r *run) caddy(ctx context.Context) error {
 		return err
 	}
 	caddyfile := filepath.Join(caddyDir, "Caddyfile")
-	current, _ := os.ReadFile(caddyfile)
+	original, _ := os.ReadFile(caddyfile)
+	// One global options block (Caddy rejects two): the ACME email and
+	// HTTP/1.1 + HTTP/2 only, merged into any block already there.
+	current, state := install.EnsureCaddyGlobals(original, email)
 	if !importLine.Match(current) {
-		current = append(current, []byte("\n# Managed by Elcano service bootstraps\nimport conf.d/*.caddy\n")...)
+		current = append(append([]byte{}, current...), []byte("\n# Managed by Elcano service bootstraps\nimport conf.d/*.caddy\n")...)
 	}
-	if email != "" && !emailLine.Match(current) {
-		current = append([]byte(fmt.Sprintf("{\n\temail %s\n}\n\n", email)), current...)
+	switch state {
+	case install.CaddyServersWithoutProtocols, install.CaddyUnrecognised:
+		log.Warn(caddyfile + " has a global block bootstrap does not edit; add `servers { protocols h1 h2 }` to it by hand so Caddy stops advertising HTTP/3 (UDP 443 is not opened)")
 	}
-	if err := install.WriteFileAtomic(caddyfile, current, 0o644); err != nil {
-		return err
+	if !bytes.Equal(current, original) {
+		mode := os.FileMode(0o644)
+		if st, err := os.Stat(caddyfile); err == nil {
+			mode = st.Mode().Perm()
+		}
+		if err := install.WriteFileAtomic(caddyfile, current, mode); err != nil {
+			return err
+		}
 	}
 	site, err := s.RenderCaddy(dashboard, content, !useLE)
 	if err != nil {

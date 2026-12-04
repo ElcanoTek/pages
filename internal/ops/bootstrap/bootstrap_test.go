@@ -180,7 +180,7 @@ func TestBootstrapInstallsAndReruns(t *testing.T) {
 		t.Fatal(string(site))
 	}
 	caddyfile, _ := os.ReadFile(filepath.Join(b.dir, "etc/caddy/Caddyfile"))
-	if !strings.Contains(string(caddyfile), "import conf.d/*.caddy") {
+	if !strings.Contains(string(caddyfile), "import conf.d/*.caddy") || !strings.HasPrefix(string(caddyfile), "{\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n") {
 		t.Fatal(string(caddyfile))
 	}
 	hba, _ := os.ReadFile(filepath.Join(b.dir, "var/lib/pgsql/data/pg_hba.conf"))
@@ -216,6 +216,41 @@ func TestBootstrapInstallsAndReruns(t *testing.T) {
 	}
 	if _, err := os.Stat(b.settings.EnvFile + ".previous"); err != nil {
 		t.Fatal("no recoverable previous env file")
+	}
+}
+
+// TestBootstrapCaddyGlobalBlock — bootstrap keeps exactly one global options
+// block in the main Caddyfile (Caddy rejects two) holding
+// `servers { protocols h1 h2 }`: bootstrap opens only TCP 443, so Caddy must
+// not advertise HTTP/3. A run without an ACME email followed by one with an
+// email merges the email into that block, and a further rerun changes nothing.
+func TestBootstrapCaddyGlobalBlock(t *testing.T) {
+	b := newBox(t)
+	caddyfile := filepath.Join(b.dir, "etc/caddy/Caddyfile")
+	_ = os.MkdirAll(filepath.Dir(caddyfile), 0o755)
+	stock := "http:// {\n\troot * /usr/share/caddy\n\tfile_server\n}\n\nimport Caddyfile.d/*.caddyfile\n"
+	if err := os.WriteFile(caddyfile, []byte(stock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.run(t); err != nil {
+		t.Fatalf("%v\n%s", err, b.out.String())
+	}
+	b.roles["token"] = true
+	b.env["PAGES_BOOTSTRAP_USE_LETSENCRYPT"] = "Y"
+	b.env["PAGES_BOOTSTRAP_LE_EMAIL"] = "ops@contoso.example"
+	if err := b.run(t); err != nil {
+		t.Fatalf("%v\n%s", err, b.out.String())
+	}
+	got, _ := os.ReadFile(caddyfile)
+	want := "{\n\tservers {\n\t\tprotocols h1 h2\n\t}\n\temail ops@contoso.example\n}\n\n" + stock + "\n# Managed by Elcano service bootstraps\nimport conf.d/*.caddy\n"
+	if string(got) != want {
+		t.Fatalf("Caddyfile:\n%s\nwant:\n%s", got, want)
+	}
+	if err := b.run(t); err != nil {
+		t.Fatalf("%v\n%s", err, b.out.String())
+	}
+	if again, _ := os.ReadFile(caddyfile); string(again) != want {
+		t.Fatalf("rerun changed the Caddyfile:\n%s", again)
 	}
 }
 

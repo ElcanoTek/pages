@@ -202,7 +202,7 @@ func Run(ctx context.Context, o Options) int {
 			"Database: postgresql.service active; psql probes DATABASE_URL as " + s.AppUser,
 			"Service: " + install.Service + " active + enabled; the running release matches " + s.AppDir + " (stale releases restart, unless --no-restart); filesystem repairs happen before any unit start",
 			"Readiness: /readyz → 200 on :" + s.Port + " (15 tries after a repair start/restart)",
-			"Caddy/TLS: caddy active, configuration valid, certificates for BOTH hostnames chain + hostname verified and more than 14 days from expiry",
+			"Caddy/TLS: caddy active, configuration valid, global block serves h1 h2 only (no HTTP/3), certificates for BOTH hostnames chain + hostname verified and more than 14 days from expiry",
 			"Disk: at least 1 GiB free on " + s.AppDir,
 			"Host: OS support window, pending dnf updates, reboot-needed kernel check, Fedora vs latest stable; as root, sshd -T must not accept passwords",
 			"Source: checkout clean, on main, compared with origin via git ls-remote (read-only — no fetch)",
@@ -537,6 +537,27 @@ func (d *run) readiness(ctx context.Context) {
 	}
 }
 
+// caddyProtocols checks the main Caddyfile's global block limits Caddy to
+// HTTP/1.1 + HTTP/2: bootstrap opens only TCP 443, so an advertised HTTP/3
+// (Caddy's default) makes every browser try QUIC on UDP 443, time out and
+// fall back on each fresh visit. Advisory only; doctor never edits Caddy.
+func (d *run) caddyProtocols() {
+	o, r := d.o, d.r
+	src, err := os.ReadFile(o.Caddyfile)
+	if err != nil {
+		return // reported above
+	}
+	const fix = "rerun bootstrap (it adds `servers { protocols h1 h2 }` to the global block), or add it by hand, then: caddy validate --config " + Caddyfile + " && pages tls reload"
+	switch state, protocols := install.CaddyGlobalProtocols(src); {
+	case state == install.CaddyProtocolsSet && !strings.Contains(protocols, "h3"):
+		r.pass("Caddy serves " + protocols + " only (no HTTP/3 advertised)")
+	case state == install.CaddyProtocolsSet:
+		r.advise("Caddy global protocols include h3 (" + protocols + ") — make sure UDP 443 is open, or browsers stall on QUIC")
+	default:
+		r.advise("Caddy advertises HTTP/3 but the firewall opens only TCP 443 — " + fix)
+	}
+}
+
 var tlsInternal = regexp.MustCompile(`(?m)^\s*tls\s+internal(\s|$)`)
 
 func (d *run) caddy(ctx context.Context) {
@@ -569,6 +590,7 @@ func (d *run) caddy(ctx context.Context) {
 	default:
 		r.fail("Caddy configuration invalid — run: caddy validate --config " + o.Caddyfile)
 	}
+	d.caddyProtocols()
 	if d.dashboard == "" && d.content == "" {
 		r.advise("no hostnames in " + d.o.Settings.EnvFile + " — skipping certificate probes")
 	}
