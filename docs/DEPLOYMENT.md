@@ -599,6 +599,29 @@ Bootstrap installs Caddy, ensures `/etc/caddy/Caddyfile` contains
 `deploy/pages.caddy` with `{{DASHBOARD_HOST}}` and `{{CONTENT_HOST}}`
 substituted. Certificates are obtained and renewed automatically — no cron.
 
+Bootstrap also keeps one global options block at the top of
+`/etc/caddy/Caddyfile`, merging into any block already there (Caddy rejects
+two):
+
+```
+{
+	email ops@example.com
+	servers {
+		protocols h1 h2
+	}
+}
+```
+
+`email` appears only when you gave a Let's Encrypt contact. `protocols h1 h2`
+turns off HTTP/3: Caddy would otherwise advertise it (`Alt-Svc: h3=":443"`) on
+UDP 443, which bootstrap's firewall (the `https` service, TCP 443) never opens,
+so browsers would try QUIC, time out and fall back on each fresh visit. A block
+that already sets `protocols`, or has its own `servers` option, is left as it
+is. `pages doctor` reports a box whose global block still allows HTTP/3; it
+never edits Caddy. To fix an installed box by hand, add the `servers` lines to
+the global block, then `caddy validate --config /etc/caddy/Caddyfile` and
+`pages tls reload` (a graceful reload).
+
 Both site blocks reverse-proxy `127.0.0.1:3002` and set HSTS
 (`max-age=31536000; includeSubDomains`) plus `X-Content-Type-Options: nosniff`.
 
