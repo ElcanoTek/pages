@@ -2,15 +2,15 @@ module github.com/ElcanoTek/pages
 
 go 1.27.2
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/tdewolff/parse/v2 v2.25.0
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
-	golang.org/x/text v0.44.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.65.0
+	golang.org/x/text v0.45.0
 )
 
 require (
