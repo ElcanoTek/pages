@@ -131,7 +131,7 @@ npm ci && npx playwright test      # browser suite against `pages browser-fixtur
 `make ci` is stack-check + vet + lint + `test-race`. CI pins golangci-lint
 v2.15.0; a golangci-lint built with a Go older than `go.mod`'s cannot load
 this module, so install it with the module's toolchain
-(`GOTOOLCHAIN=go1.27.3 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`).
+(`GOTOOLCHAIN=go1.27.5 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`).
 If the Chromium on your machine is not the build this Playwright pins, point
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` at it instead of downloading another.
 
