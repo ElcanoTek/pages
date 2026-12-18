@@ -75,7 +75,7 @@ test("an empty portal explains itself instead of blaming the password", async ({
   await expect(page.getByText("No dashboards are available in this portal yet")).toBeVisible();
   await expect(page.getByText("Nothing is wrong with your password")).toBeVisible();
   await expect(page.locator(".portal-list a")).toHaveCount(0);
-  await expect(page.locator(".language-links a")).toHaveCount(3);
+  await expect(page.locator(".language-links a")).toHaveCount(9);
 });
 
 test("the portal password error is announced and the field stays labeled", async ({ page }) => {

@@ -14,8 +14,12 @@ test("language resolution handles unsupported tags and inaccessible storage", ()
   assert.equal(I18N.resolve({search:"?lang=es-MX",storage,cookie:"elcano_language=en",languages:["en"]}), "es");
   assert.equal(I18N.resolve({storage,cookie:"elcano_language=es",languages:["en"]}), "pt");
   assert.equal(I18N.resolve({storage:{getItem(){throw Error("denied")}},cookie:"elcano_language=es",languages:["pt"]}), "es");
-  assert.equal(I18N.resolve({search:"?lang=de",cookie:"elcano_language=no",languages:["fr", "pt-BR"]}), "pt");
-  assert.equal(I18N.resolve({languages:["fr"]}), "en");
+  assert.equal(I18N.resolve({search:"?lang=ja",cookie:"elcano_language=no",languages:["ko", "pt-BR"]}), "pt");
+  assert.equal(I18N.resolve({languages:["ja"]}), "en");
+  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"]]) {
+    assert.equal(I18N.resolve({search:"?lang="+input}), want);
+    assert.equal(I18N.resolve({languages:[input]}), want);
+  }
 });
 
 test("translations preserve interpolation values and do not translate user data", () => {
@@ -40,14 +44,20 @@ test("browser initializes and switches through the URL when all storage access i
   assert.equal(destination,"/admin?lang=pt&workspace=2#review");
 });
 
-test("both catalogs cover every static browser message and preserve exact slots", () => {
-  const es=catalog("es"), pt=catalog("pt");
-  assert.deepEqual(Object.keys(es).sort(),Object.keys(pt).sort());
+test("all catalogs cover every static browser message and preserve exact slots", () => {
+  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk"];
+  const catalogs = Object.fromEntries(languages.map((lang) => [lang, catalog(lang)]));
+  const es = catalogs.es;
+  const esKeys = Object.keys(es).sort();
   const slots = (value) => [...value.matchAll(/\{\d+\}/g)].map((match)=>match[0]).sort();
-  for(const [key,value] of Object.entries(es)) {
-    assert.equal(typeof value,"string",key);assert.ok(value.trim(),key);
-    assert.deepEqual(slots(value),slots(key),key+" Spanish slots");
-    assert.deepEqual(slots(pt[key]),slots(key),key+" Portuguese slots");
+  for (const lang of languages) {
+    const tr = catalogs[lang];
+    assert.deepEqual(Object.keys(tr).sort(), esKeys, lang + " keys match es");
+    for (const [key, value] of Object.entries(tr)) {
+      assert.equal(typeof value, "string", lang + ": " + key);
+      assert.ok(value.trim(), lang + ": " + key);
+      assert.deepEqual(slots(value), slots(key), lang + ": " + key + " slots");
+    }
   }
   const base=path.join(__dirname,"../public/shell-assets");
   let count=0;

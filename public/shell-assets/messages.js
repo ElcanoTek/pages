@@ -617,7 +617,7 @@
       const parts = [];
       if (match[1]) parts.push(match[1] === "1" ? t("1 error") : t("{0} errors", match[1]));
       if (match[2]) parts.push(match[2] === "1" ? t("1 warning") : t("{0} warnings", match[2]));
-      return parts.join(locale.language === "es" ? " y " : " e ");
+      return new Intl.ListFormat(language, {type: "conjunction"}).format(parts);
     }
     function message(value, depth = 0) {
       if (typeof value !== "string" || locale.language === "en" || !value || value.length > 65536 || depth > 4) return value;

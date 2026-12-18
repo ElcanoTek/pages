@@ -34,7 +34,7 @@ func TestDashboardLanguagePreference(t *testing.T) {
 		{"/admin?lang=es", "elcano_language=pt", "en", "es", "Páginas de clientes"}, //nolint:misspell // Spanish UI text.
 		{"/admin/templates", "elcano_language=pt", "es", "pt", "Biblioteca de modelos"},
 		{"/admin/portals", "", "es-MX,en;q=0.5", "es", "Portales de socios"},
-		{"/admin", "", "de", "en", "Client pages"},
+		{"/admin", "", "ja", "en", "Client pages"},
 	} {
 		r := e.get(tc.path, opt{cookie: e.adminCk + "; " + tc.cookie, headers: map[string]string{"Accept-Language": tc.accept}})
 		if r.status != http.StatusOK || !strings.Contains(r.body, `lang="`+tc.language+`"`) || !strings.Contains(r.body, tc.heading) {

@@ -13,7 +13,7 @@ const localized = (language) => Messages.create({language, t: I18N.translator(la
 
 test("all known diagnostics have reviewed translations and exact numeric slots", () => {
   const slots = (text) => [...text.matchAll(/\{\d+\}/g)].map((match) => match[0]).sort();
-  for (const language of ["es", "pt"]) {
+  for (const language of ["es", "pt", "de", "fr", "it", "hi", "bn", "uk"]) {
     const values = catalog(language);
     for (const source of Messages.sources) {
       assert.ok(Object.hasOwn(values, source), language + ": " + source);
@@ -24,7 +24,7 @@ test("all known diagnostics have reviewed translations and exact numeric slots",
 
 test("every allowlisted pattern retains each captured value in both translations", () => {
   const values = ["Northwind[0]", "Contoso[1]", "Fabrikam[2]", "Northwind[3]", "Contoso[4]", "Fabrikam[5]"];
-  for (const language of ["es", "pt"]) {
+  for (const language of ["es", "pt", "de", "fr", "it", "hi", "bn", "uk"]) {
     const t = I18N.translator(language, catalog(language));
     const message = localized(language);
     for (const source of Messages.sources) {
