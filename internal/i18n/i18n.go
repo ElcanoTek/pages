@@ -34,7 +34,7 @@ func Normalize(value string) string {
 	switch base {
 	case "iw":
 		return "he"
-	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he":
+	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he", "pl", "nl", "tr":
 		return base
 	}
 	return ""
@@ -126,7 +126,7 @@ var catalogs = loadCatalogs()
 
 func loadCatalogs() map[string]map[string]string {
 	out := map[string]map[string]string{}
-	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"} {
+	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he", "pl", "nl", "tr"} {
 		data, err := fs.ReadFile(pages.Public(), "shell-assets/i18n/"+lang+".json")
 		if err != nil {
 			panic(err)

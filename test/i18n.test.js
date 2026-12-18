@@ -16,7 +16,7 @@ test("language resolution handles unsupported tags and inaccessible storage", ()
   assert.equal(I18N.resolve({storage:{getItem(){throw Error("denied")}},cookie:"elcano_language=es",languages:["pt"]}), "es");
   assert.equal(I18N.resolve({search:"?lang=sv",cookie:"elcano_language=no",languages:["xx", "pt-BR"]}), "pt");
   assert.equal(I18N.resolve({languages:["sv"]}), "en");
-  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"],["zh-CN","zh"],["ja-JP","ja"],["ko-KR","ko"],["ru-RU","ru"],["ar-SA","ar"],["he-IL","he"],["iw","he"],["iw-IL","he"]]) {
+  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"],["zh-CN","zh"],["ja-JP","ja"],["ko-KR","ko"],["ru-RU","ru"],["ar-SA","ar"],["he-IL","he"],["iw","he"],["iw-IL","he"],["pl-PL","pl"],["nl-NL","nl"],["tr-TR","tr"]]) {
     assert.equal(I18N.resolve({search:"?lang="+input}), want);
     assert.equal(I18N.resolve({languages:[input]}), want);
   }
@@ -25,6 +25,9 @@ test("language resolution handles unsupported tags and inaccessible storage", ()
   assert.equal(I18N.isRTL("he"), true);
   assert.equal(I18N.isRTL("iw-IL"), true);
   assert.equal(I18N.isRTL("ru"), false);
+  assert.equal(I18N.isRTL("pl"), false);
+  assert.equal(I18N.isRTL("nl"), false);
+  assert.equal(I18N.isRTL("tr"), false);
   assert.equal(I18N.isRTL("en"), false);
 });
 
@@ -65,7 +68,7 @@ test("browser sets dir=rtl for Arabic and Hebrew", () => {
 });
 
 test("all catalogs cover every static browser message and preserve exact slots", () => {
-  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"];
+  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he", "pl", "nl", "tr"];
   const catalogs = Object.fromEntries(languages.map((lang) => [lang, catalog(lang)]));
   const es = catalogs.es;
   const esKeys = Object.keys(es).sort();

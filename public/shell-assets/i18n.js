@@ -11,7 +11,7 @@
   function normalize(value) {
     const raw = String(value || "").trim().toLowerCase().split("-")[0];
     const tag = raw === "iw" ? "he" : raw;
-    return ["en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"].includes(tag) ? tag : "";
+    return ["en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he", "pl", "nl", "tr"].includes(tag) ? tag : "";
   }
   function isRTL(value) {
     const tag = normalize(value);
@@ -113,6 +113,6 @@
     });
   }
   const t = translator(language, messages);
-  const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR", ru: "ru-RU", he: "he-IL" };
+  const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR", ru: "ru-RU", he: "he-IL", pl: "pl-PL", nl: "nl-NL", tr: "tr-TR" };
   return { t, language, locale: LOCALES[language] || language, dir: isRTL(language) ? "rtl" : "ltr", isRTL, normalize, resolve, translator, interpolate, withLanguage, ownedURL, save };
 });
