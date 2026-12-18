@@ -156,9 +156,31 @@ test("Arabic and Hebrew render with dir=rtl on dashboard and scriptless gates wi
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
     await expect(page.getByRole("link", { name: "Client 01 operations dashboard", exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);
+    const rtlGeometry = await page.evaluate(() => {
+      const select = document.querySelector("#pages-language");
+      const icon = select?.parentElement?.querySelector(".select-icon");
+      const arrow = document.querySelector(".directional-arrow");
+      return {
+        selectLeft: select ? parseFloat(getComputedStyle(select).paddingLeft) : 0,
+        selectRight: select ? parseFloat(getComputedStyle(select).paddingRight) : 0,
+        iconLeft: icon ? icon.getBoundingClientRect().left : 0,
+        selectMid: select ? (select.getBoundingClientRect().left + select.getBoundingClientRect().right) / 2 : 0,
+        arrowTransform: arrow ? getComputedStyle(arrow).transform : "",
+      };
+    });
+    expect(rtlGeometry.selectLeft).toBeGreaterThan(rtlGeometry.selectRight);
+    expect(rtlGeometry.iconLeft).toBeLessThan(rtlGeometry.selectMid);
+    expect(rtlGeometry.arrowTransform).toBe("matrix(-1, 0, 0, 1, 0, 0)");
     await page.setViewportSize({ width: 390, height: 800 });
     await expectNoHorizontalOverflow(page);
   }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/admin/portals?lang=ar");
+  await expect(page.locator("tr.row--selected").first()).toBeVisible();
+  const rowShadow = await page.locator("tr.row--selected").first().evaluate((el) => getComputedStyle(el).boxShadow);
+  expect(rowShadow).toMatch(/-\d+px 0px 0px 0px inset|inset -\d+px/);
+  await page.goto("/dashboard/raw-with-portal?lang=ar");
+  await expect(page.locator(".pgnav-host .pgnav")).toHaveAttribute("dir", "rtl");
   const context = await browser.newContext({ javaScriptEnabled: false, baseURL });
   const gatePage = await context.newPage();
   for (const lang of ["ar", "he"]) {

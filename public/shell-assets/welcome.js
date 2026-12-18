@@ -199,7 +199,7 @@ if (typeof document !== "undefined") (function () {
             title: t("Open the live client page for /{0} in a new tab", page.slug),
             // The sprite has no external-link glyph; the page-switcher already
             // uses a bare arrow character for the same reason.
-          }, t("View live"), el("span", { "aria-hidden": "true" }, "\u2197"))
+          }, t("View live"), el("span", { class: "directional-arrow", "aria-hidden": "true" }, "\u2197"))
         : null,
       boot.compose && page.published_version_id
         ? el("button", { id: `revise-page-${page.id}`, class: "btn btn-ghost btn-sm", type: "button", onclick: (event) => openComposeDialog(event.currentTarget, "revise", page.slug) }, t("Revise"))
