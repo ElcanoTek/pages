@@ -29,16 +29,20 @@ func TestNewRequiresDB(t *testing.T) {
 func TestDashboardLanguagePreference(t *testing.T) {
 	e := setup(t, nil)
 	for _, tc := range []struct {
-		path, cookie, accept, language, heading string
+		path, cookie, accept, language, dir, heading string
 	}{
-		{"/admin?lang=es", "elcano_language=pt", "en", "es", "Páginas de clientes"}, //nolint:misspell // Spanish UI text.
-		{"/admin/templates", "elcano_language=pt", "es", "pt", "Biblioteca de modelos"},
-		{"/admin/portals", "", "es-MX,en;q=0.5", "es", "Portales de socios"},
-		{"/admin", "", "sv", "en", "Client pages"},
+		{"/admin?lang=es", "elcano_language=pt", "en", "es", "ltr", "Páginas de clientes"}, //nolint:misspell // Spanish UI text.
+		{"/admin/templates", "elcano_language=pt", "es", "pt", "ltr", "Biblioteca de modelos"},
+		{"/admin/portals", "", "es-MX,en;q=0.5", "es", "ltr", "Portales de socios"},
+		{"/admin", "", "sv", "en", "ltr", "Client pages"},
+		{"/admin?lang=ru", "", "en", "ru", "ltr", ""},
+		{"/admin?lang=ar", "", "en", "ar", "rtl", ""},
+		{"/admin?lang=iw", "", "en", "he", "rtl", ""},
 	} {
 		r := e.get(tc.path, opt{cookie: e.adminCk + "; " + tc.cookie, headers: map[string]string{"Accept-Language": tc.accept}})
-		if r.status != http.StatusOK || !strings.Contains(r.body, `lang="`+tc.language+`"`) || !strings.Contains(r.body, tc.heading) {
-			t.Errorf("%s: language or heading missing, status %d", tc.path, r.status)
+		wantHTML := `lang="` + tc.language + `" dir="` + tc.dir + `"`
+		if r.status != http.StatusOK || !strings.Contains(r.body, wantHTML) || (tc.heading != "" && !strings.Contains(r.body, tc.heading)) {
+			t.Errorf("%s: language, dir, or heading missing, status %d", tc.path, r.status)
 		}
 	}
 	// Error JSON is a protocol response even when the dashboard is Spanish.

@@ -16,10 +16,16 @@ test("language resolution handles unsupported tags and inaccessible storage", ()
   assert.equal(I18N.resolve({storage:{getItem(){throw Error("denied")}},cookie:"elcano_language=es",languages:["pt"]}), "es");
   assert.equal(I18N.resolve({search:"?lang=sv",cookie:"elcano_language=no",languages:["xx", "pt-BR"]}), "pt");
   assert.equal(I18N.resolve({languages:["sv"]}), "en");
-  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"],["zh-CN","zh"],["ja-JP","ja"],["ko-KR","ko"]]) {
+  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"],["zh-CN","zh"],["ja-JP","ja"],["ko-KR","ko"],["ru-RU","ru"],["ar-SA","ar"],["he-IL","he"],["iw","he"],["iw-IL","he"]]) {
     assert.equal(I18N.resolve({search:"?lang="+input}), want);
     assert.equal(I18N.resolve({languages:[input]}), want);
   }
+  assert.equal(I18N.isRTL("ar"), true);
+  assert.equal(I18N.isRTL("ar-EG"), true);
+  assert.equal(I18N.isRTL("he"), true);
+  assert.equal(I18N.isRTL("iw-IL"), true);
+  assert.equal(I18N.isRTL("ru"), false);
+  assert.equal(I18N.isRTL("en"), false);
 });
 
 test("translations preserve interpolation values and do not translate user data", () => {
@@ -38,14 +44,28 @@ test("browser initializes and switches through the URL when all storage access i
   Object.defineProperty(window,"localStorage",{get(){throw Error("storage denied")}});
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../public/shell-assets/i18n.js"),"utf8"),{window,URL,URLSearchParams});
   assert.equal(window.PagesI18n.t("Client pages"),"Páginas de clientes");
+  assert.equal(document.documentElement.lang,"es");
+  assert.equal(document.documentElement.dir,"ltr");
   assert.equal(window.PagesI18n.ownedURL("https://content.example/raw/page?t=opaque"),"https://content.example/raw/page?t=opaque&lang=es");
   assert.equal(window.PagesI18n.ownedURL("https://customer.example/raw/page?t=opaque"),"https://customer.example/raw/page?t=opaque");
   window.PagesI18n.save("pt");
   assert.equal(destination,"/admin?lang=pt&workspace=2#review");
 });
 
+test("browser sets dir=rtl for Arabic and Hebrew", () => {
+  for (const [lang, expectedLocale] of [["ar", "ar"], ["he", "he-IL"]]) {
+    const document = {getElementById:()=>({textContent:JSON.stringify({language:lang,messages:{}})}),documentElement:{},addEventListener(){}};
+    const window = {document,navigator:{languages:[lang]},location:{search:"?lang="+lang,href:"https://pages.example/admin?lang="+lang,protocol:"https:",origin:"https://pages.example",assign(){},replace(){throw Error("unexpected reload")}}};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../public/shell-assets/i18n.js"),"utf8"),{window,URL,URLSearchParams});
+    assert.equal(document.documentElement.lang, lang);
+    assert.equal(document.documentElement.dir, "rtl");
+    assert.equal(window.PagesI18n.dir, "rtl");
+    assert.equal(window.PagesI18n.locale, expectedLocale);
+  }
+});
+
 test("all catalogs cover every static browser message and preserve exact slots", () => {
-  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"];
+  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"];
   const catalogs = Object.fromEntries(languages.map((lang) => [lang, catalog(lang)]));
   const es = catalogs.es;
   const esKeys = Object.keys(es).sort();

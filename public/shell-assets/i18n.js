@@ -9,8 +9,13 @@
   const STORAGE_KEY = "elcano.language";
   const COOKIE_NAME = "elcano_language";
   function normalize(value) {
-    const tag = String(value || "").trim().toLowerCase().split("-")[0];
-    return ["en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"].includes(tag) ? tag : "";
+    const raw = String(value || "").trim().toLowerCase().split("-")[0];
+    const tag = raw === "iw" ? "he" : raw;
+    return ["en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"].includes(tag) ? tag : "";
+  }
+  function isRTL(value) {
+    const tag = normalize(value);
+    return tag === "ar" || tag === "he";
   }
   function resolve({ search = "", storage, cookie = "", languages = [] } = {}) {
     const query = normalize(new URLSearchParams(search).get("lang"));
@@ -87,6 +92,7 @@
     // once with an explicit tag before initializing the dashboard's UI modules.
     if (language !== serverLanguage) root.location.replace(withLanguage(root.location.href, language));
     root.document.documentElement.lang = language;
+    root.document.documentElement.dir = isRTL(language) ? "rtl" : "ltr";
     root.document.addEventListener("DOMContentLoaded", () => {
       // Flag owns theme behavior; this adapter owns Pages' localized labels.
       // Observe only the theme attribute, never customer content or arbitrary text.
@@ -107,6 +113,6 @@
     });
   }
   const t = translator(language, messages);
-  const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR" };
-  return { t, language, locale: LOCALES[language] || language, normalize, resolve, translator, interpolate, withLanguage, ownedURL, save };
+  const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR", ru: "ru-RU", he: "he-IL" };
+  return { t, language, locale: LOCALES[language] || language, dir: isRTL(language) ? "rtl" : "ltr", isRTL, normalize, resolve, translator, interpolate, withLanguage, ownedURL, save };
 });

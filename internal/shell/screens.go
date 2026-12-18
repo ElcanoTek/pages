@@ -15,7 +15,7 @@ func Admin(slug, csrfToken, email, contentOrigin string, locales ...i18n.Locale)
 	locale := i18n.First(locales...)
 
 	return `<!doctype html>
-<html lang="` + locale.Language + `">
+<html lang="` + locale.Language + `" dir="` + locale.Dir() + `">
 <head>
 ` + Head(PageTitle("/"+slug), Bootstrap{
 		{"slug", slug}, {"csrf", csrfToken}, {"admin", email}, {"contentOrigin", contentOrigin},
@@ -59,7 +59,7 @@ func Admin(slug, csrfToken, email, contentOrigin string, locales ...i18n.Locale)
 func Templates(csrfToken, email, contentOrigin string, locales ...i18n.Locale) string {
 	locale := i18n.First(locales...)
 	return `<!doctype html>
-<html lang="` + locale.Language + `">
+<html lang="` + locale.Language + `" dir="` + locale.Dir() + `">
 <head>
 ` + Head(PageTitle(locale.T("Template library")), Bootstrap{
 		{"csrf", csrfToken}, {"admin", email}, {"contentOrigin", contentOrigin},
@@ -88,7 +88,7 @@ func Templates(csrfToken, email, contentOrigin string, locales ...i18n.Locale) s
 func Portals(csrfToken, email, contentOrigin string, locales ...i18n.Locale) string {
 	locale := i18n.First(locales...)
 	return `<!doctype html>
-<html lang="` + locale.Language + `">
+<html lang="` + locale.Language + `" dir="` + locale.Dir() + `">
 <head>
 ` + Head(PageTitle(locale.T("Partner portals")), Bootstrap{
 		{"csrf", csrfToken}, {"admin", email}, {"contentOrigin", contentOrigin},
@@ -120,7 +120,7 @@ type WelcomeOptions struct {
 func Welcome(email, contentOrigin string, opts WelcomeOptions, locales ...i18n.Locale) string {
 	locale := i18n.First(locales...)
 	return `<!doctype html>
-<html lang="` + locale.Language + `">
+<html lang="` + locale.Language + `" dir="` + locale.Dir() + `">
 <head>
 ` + Head(PageTitle(locale.T("Client pages")), Bootstrap{
 		{"admin", email}, {"contentOrigin", contentOrigin}, {"csrf", opts.CSRF}, {"compose", opts.Compose},
