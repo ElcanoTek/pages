@@ -220,7 +220,8 @@ input, select, textarea { min-width: 0; }
 .select-wrap select { color: var(--color-text-primary); }
 [dir="rtl"] .select-wrap select { padding-right: var(--space-control-inline); padding-left: 2rem; }
 [dir="rtl"] .select-icon { right: auto; left: 0.625rem; }
-[dir="rtl"] .page-switcher__step span { display: inline-block; transform: scaleX(-1); }
+[dir="rtl"] .page-switcher__step span,
+[dir="rtl"] .directional-arrow { display: inline-block; transform: scaleX(-1); }
 .language-picker-wrap { max-width: 8.5rem; }
 .language-picker { font-size: var(--font-size-caption); }
 /* Dress file input chrome to match Flag secondary controls. */
@@ -302,7 +303,7 @@ input[type="file"]:hover::file-selector-button { border-color: var(--color-accen
 .spinner--panel { width: 2rem; height: 2rem; }
 
 /* Toast region click-through + dismissible error row */
-.toast-region { z-index: 100; pointer-events: none; }
+.toast-region { z-index: 100; pointer-events: none; inset-inline-start: auto; inset-inline-end: var(--space-4); }
 .toast--error { pointer-events: auto; }
 .toast__row { min-width: 0; display: flex; align-items: start; justify-content: space-between; gap: var(--space-3); }
 .toast__message { min-width: 0; overflow-wrap: anywhere; }
@@ -614,6 +615,7 @@ html:not([lang="en"]) .operation-table--index .refresh-health .badge { letter-sp
 .code-block, .compose-log { max-height: 22rem; margin: 0; padding: var(--space-4); overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text-secondary); background: var(--color-bg); font-family: var(--font-code); font-size: var(--font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
 .compose-log { max-height: 18rem; }
 .row--selected, .operation-table tbody tr[aria-current="true"] { background: var(--color-overlay-soft); box-shadow: inset var(--space-1) 0 0 0 var(--color-accent); }
+[dir="rtl"] .row--selected, [dir="rtl"] .operation-table tbody tr[aria-current="true"] { box-shadow: inset calc(-1 * var(--space-1)) 0 0 0 var(--color-accent); }
 
 /* Template library (/admin/templates) */
 .template-kv { margin: 0; display: grid; grid-template-columns: minmax(8rem, auto) minmax(0, 1fr); gap: var(--space-2) var(--space-4); }

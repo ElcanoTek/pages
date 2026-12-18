@@ -459,7 +459,7 @@
             class: "btn btn-secondary btn-sm",
             type: "button",
             onclick: (event) => openBentoEditor(event.currentTarget),
-          }, t("Edit in Bento"), el("span", { "aria-hidden": "true" }, "\u2197"))]
+          }, t("Edit in Bento"), el("span", { class: "directional-arrow", "aria-hidden": "true" }, "\u2197"))]
         : [])
     );
     if (version.status === "pending") {
@@ -656,7 +656,7 @@
               target: "_blank",
               rel: "noopener",
               hidden: true,
-            }, t("Open full size"), el("span", { "aria-hidden": "true" }, "\u2197")))
+            }, t("Open full size"), el("span", { class: "directional-arrow", "aria-hidden": "true" }, "\u2197")))
         : null,
       stage,
       versionMetadata(selected, page));
@@ -880,7 +880,7 @@
             label: t("Client-facing address"),
             control: el("div", { class: "copy-field" }, urlInput, copyUrl),
           }),
-          page.published_version_id ? el("a", { class: "btn btn-secondary", href: I18N.ownedURL(`/view/${slugPath(page.slug)}`), target: "_blank", rel: "noopener" }, t("View live"), el("span", { "aria-hidden": "true" }, "\u2197")) : null),
+          page.published_version_id ? el("a", { class: "btn btn-secondary", href: I18N.ownedURL(`/view/${slugPath(page.slug)}`), target: "_blank", rel: "noopener" }, t("View live"), el("span", { class: "directional-arrow", "aria-hidden": "true" }, "\u2197")) : null),
         el("div", { class: "subpanel" },
           el("div", { class: "subpanel__head" }, el("h3", {}, t("Password")), page.has_password ? statusChip("set") : statusChip("draft", t("Staff-only"))),
           form)));
@@ -1618,7 +1618,7 @@
       class: "btn btn-ghost",
       type: "button",
       onclick: (event) => openSourceEditor(event.currentTarget, { seed: published, from: published, published, versions }),
-    }, icon("file"), published ? t("Edit live source") : t("Write source"), el("span", { "aria-hidden": "true" }, "→"));
+    }, icon("file"), published ? t("Edit live source") : t("Write source"), el("span", { class: "directional-arrow", "aria-hidden": "true" }, "→"));
 
     const configuration = el("div", { class: "panel setting-list" },
       settingRow("title",

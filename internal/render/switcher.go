@@ -50,7 +50,7 @@ const switcherCSS = `:host{all:initial;position:fixed;z-index:10000;font:600 13p
 .pgnav__head--link{display:block;text-decoration:none;border-radius:6px;color:var(--muted)}
 .pgnav__head--link:hover{background:var(--hover);text-decoration:underline}
 .pgnav__head--link:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.pgnav__home{margin-left:6px;font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.7}
+.pgnav__home{margin-inline-start:6px;font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.7}
 @media print{:host{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}`
 
@@ -110,7 +110,7 @@ const switcherJSTemplate = `(function(){
     style.textContent=CSS_JSON+" :host{"+palette+"}";
     shadow.appendChild(style);
 
-    var d=document.createElement("details"); d.className="pgnav";
+    var d=document.createElement("details"); d.className="pgnav"; d.setAttribute("dir",DIR_JSON);
     var s=document.createElement("summary");
     s.appendChild(document.createTextNode(t("Page")));
     var c=document.createElement("span"); c.className="pgnav__caret"; c.setAttribute("aria-hidden","true");
@@ -158,6 +158,7 @@ const switcherJSTemplate = `(function(){
 func switcherTags(locale i18n.Locale) []string {
 	js := strings.NewReplacer(
 		"NAV_ID_JSON", jsonv.Quote(NavBlockID),
+		"DIR_JSON", jsonv.Quote(locale.Dir()),
 		"LOCALE_JS", locale.Script(i18n.Source("Page"), i18n.Source("Your dashboards"), i18n.Source("{0} dashboards"), i18n.Source("Start here"), i18n.Source("See all in your portal")),
 		"CSS_JSON", jsonv.Quote(switcherCSS),
 	).Replace(switcherJSTemplate)
