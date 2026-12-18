@@ -32,7 +32,7 @@ func Normalize(value string) string {
 	tag := strings.ToLower(strings.TrimSpace(value))
 	base, _, _ := strings.Cut(tag, "-")
 	switch base {
-	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk":
+	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko":
 		return base
 	}
 	return ""
@@ -109,7 +109,7 @@ var catalogs = loadCatalogs()
 
 func loadCatalogs() map[string]map[string]string {
 	out := map[string]map[string]string{}
-	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk"} {
+	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"} {
 		data, err := fs.ReadFile(pages.Public(), "shell-assets/i18n/"+lang+".json")
 		if err != nil {
 			panic(err)

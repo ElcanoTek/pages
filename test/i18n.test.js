@@ -14,9 +14,9 @@ test("language resolution handles unsupported tags and inaccessible storage", ()
   assert.equal(I18N.resolve({search:"?lang=es-MX",storage,cookie:"elcano_language=en",languages:["en"]}), "es");
   assert.equal(I18N.resolve({storage,cookie:"elcano_language=es",languages:["en"]}), "pt");
   assert.equal(I18N.resolve({storage:{getItem(){throw Error("denied")}},cookie:"elcano_language=es",languages:["pt"]}), "es");
-  assert.equal(I18N.resolve({search:"?lang=ja",cookie:"elcano_language=no",languages:["ko", "pt-BR"]}), "pt");
-  assert.equal(I18N.resolve({languages:["ja"]}), "en");
-  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"]]) {
+  assert.equal(I18N.resolve({search:"?lang=sv",cookie:"elcano_language=no",languages:["xx", "pt-BR"]}), "pt");
+  assert.equal(I18N.resolve({languages:["sv"]}), "en");
+  for (const [input, want] of [["de-DE","de"],["fr-CA","fr"],["it-IT","it"],["hi-IN","hi"],["bn-BD","bn"],["uk-UA","uk"],["zh-CN","zh"],["ja-JP","ja"],["ko-KR","ko"]]) {
     assert.equal(I18N.resolve({search:"?lang="+input}), want);
     assert.equal(I18N.resolve({languages:[input]}), want);
   }
@@ -45,7 +45,7 @@ test("browser initializes and switches through the URL when all storage access i
 });
 
 test("all catalogs cover every static browser message and preserve exact slots", () => {
-  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk"];
+  const languages = ["es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"];
   const catalogs = Object.fromEntries(languages.map((lang) => [lang, catalog(lang)]));
   const es = catalogs.es;
   const esKeys = Object.keys(es).sort();

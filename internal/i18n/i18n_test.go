@@ -22,9 +22,9 @@ func TestRequestPreference(t *testing.T) {
 		explicit                         bool
 	}{
 		{"query wins", "/?lang=es-MX", "elcano_language=pt", "en", "es", true},
-		{"cookie wins", "/?lang=ja", "elcano_language=pt-PT", "es", "pt", false},
-		{"weighted browser", "/", "", "ja,pt;q=0.6,es;q=0.9", "es", false},
-		{"unsupported browser", "/", "", "ja,ko;q=0.9", "en", false},
+		{"cookie wins", "/?lang=sv", "elcano_language=pt-PT", "es", "pt", false},
+		{"weighted browser", "/", "", "sv,pt;q=0.6,es;q=0.9", "es", false},
+		{"unsupported browser", "/", "", "sv,xx;q=0.9", "en", false},
 		{"zero and invalid quality", "/", "", "es;q=0,pt;q=NaN,en;q=0.5", "en", false},
 		{"malformed cookie", "/", "elcano_language=unsupported", "pt-BR", "pt", false},
 		{"explicit English", "/?lang=en", "elcano_language=es", "pt", "en", true},
@@ -34,6 +34,9 @@ func TestRequestPreference(t *testing.T) {
 		{"hindi query", "/?lang=hi-IN", "", "en", "hi", true},
 		{"bengali browser", "/", "", "bn-BD,en;q=0.5", "bn", false},
 		{"ukrainian cookie", "/", "elcano_language=uk-UA", "en", "uk", false},
+		{"chinese query", "/?lang=zh-CN", "", "en", "zh", true},
+		{"japanese browser", "/", "", "ja-JP,en;q=0.5", "ja", false},
+		{"korean cookie", "/", "elcano_language=ko-KR", "en", "ko", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", tc.path, nil)
@@ -133,7 +136,7 @@ func TestStaticServerMessagesHaveTranslations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk"} {
+			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"} {
 				if _, exists := catalogs[language][source]; !exists {
 					t.Errorf("%s: %s missing %q", path, language, source)
 				}

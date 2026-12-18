@@ -95,7 +95,7 @@ test("denied storage still permits language changes and section navigation",asyn
 });
 
 test("browser language supplies the initial choice with English fallback",async({browser})=>{
-  for(const [locale,expected,title] of [["es-MX","es","Páginas de clientes"],["pt-BR","pt","Páginas de clientes"],["ja-JP","en","Client pages"]]){
+  for(const [locale,expected,title] of [["es-MX","es","Páginas de clientes"],["pt-BR","pt","Páginas de clientes"],["sv-SE","en","Client pages"]]){
     const context=await browser.newContext({locale});const page=await context.newPage();
     await page.goto(process.env.PLAYWRIGHT_FIXTURE_PORT?`http://127.0.0.1:${process.env.PLAYWRIGHT_FIXTURE_PORT}/admin`:"http://127.0.0.1:3210/admin");
     await expect(page.getByRole("heading",{level:1,name:title})).toBeVisible();
