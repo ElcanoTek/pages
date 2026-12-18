@@ -567,7 +567,7 @@
 
   function create(locale) {
     const t = locale.t;
-    const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR" };
+    const LOCALES = { pt: "pt-PT", zh: "zh-CN", ja: "ja-JP", ko: "ko-KR", ru: "ru-RU", he: "he-IL" };
     const language = locale.locale || LOCALES[locale.language] || locale.language;
     const outcomes = {updated:"Updated", source_not_updated:"Source not updated", source_unreachable:"Source unreachable", blocked:"Blocked", failed:"Failed", unknown:"Unknown"};
     function outcome(value) { return Object.hasOwn(outcomes, value) && locale.language !== "en" ? t(outcomes[value]) : value; }

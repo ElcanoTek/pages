@@ -37,6 +37,11 @@ func TestRequestPreference(t *testing.T) {
 		{"chinese query", "/?lang=zh-CN", "", "en", "zh", true},
 		{"japanese browser", "/", "", "ja-JP,en;q=0.5", "ja", false},
 		{"korean cookie", "/", "elcano_language=ko-KR", "en", "ko", false},
+		{"russian query", "/?lang=ru-RU", "", "en", "ru", true},
+		{"arabic browser", "/", "", "ar-SA,en;q=0.5", "ar", false},
+		{"hebrew cookie", "/", "elcano_language=he-IL", "en", "he", false},
+		{"legacy hebrew query", "/?lang=iw-IL", "", "en", "he", true},
+		{"legacy hebrew browser", "/", "", "iw,en;q=0.5", "he", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", tc.path, nil)
@@ -136,7 +141,7 @@ func TestStaticServerMessagesHaveTranslations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"} {
+			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"} {
 				if _, exists := catalogs[language][source]; !exists {
 					t.Errorf("%s: %s missing %q", path, language, source)
 				}
@@ -158,5 +163,28 @@ func TestDisplayLocaleDoesNotChangeAuthenticationURL(t *testing.T) {
 	}
 	if locale := FromRequest(display); locale.Language != "pt" || locale.Location != "/auth/login?next=%2Fadmin" {
 		t.Fatal("display preference was lost")
+	}
+}
+
+func TestDir(t *testing.T) {
+	for _, tc := range []struct{ lang, want string }{
+		{"ar", "rtl"},
+		{"ar-EG", "rtl"},
+		{"he", "rtl"},
+		{"he-IL", "rtl"},
+		{"iw", "rtl"},
+		{"iw-IL", "rtl"},
+		{"ru", "ltr"},
+		{"en", "ltr"},
+		{"es", "ltr"},
+		{"", "ltr"},
+		{"sv", "ltr"},
+	} {
+		if got := Dir(tc.lang); got != tc.want {
+			t.Errorf("Dir(%q) = %q, want %q", tc.lang, got, tc.want)
+		}
+		if got := (Locale{Language: tc.lang}).Dir(); got != tc.want {
+			t.Errorf("Locale{%q}.Dir() = %q, want %q", tc.lang, got, tc.want)
+		}
 	}
 }

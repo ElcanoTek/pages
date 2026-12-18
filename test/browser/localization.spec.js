@@ -13,6 +13,7 @@ for(const language of ["es","pt"]) {
     await page.goto("/admin?lang="+language);
     await expect(page.getByRole("heading",{level:1,name:pages})).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang",language);
+    await expect(page.locator("html")).toHaveAttribute("dir","ltr");
     await expect(page.getByRole("link",{name:"Client 01 operations dashboard",exact:true})).toBeVisible();
     for (const width of [1280, 1201, 900, 390, 320]) {
       await page.setViewportSize({width,height:800});
@@ -145,4 +146,27 @@ test("the injected Page menu translates without modifying customer content",asyn
   await page.locator(".pgnav-host summary").click();
   await expect(page.locator(".pgnav-host .pgnav__home")).toHaveText("Comece aqui");
   await expect(page.locator(".pgnav-host a").first()).toHaveAttribute("href",/lang=pt/);
+});
+
+test("Arabic and Hebrew render with dir=rtl on dashboard and scriptless gates without overflow", async ({ page, browser, baseURL }) => {
+  for (const lang of ["ar", "he"]) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/admin?lang=" + lang);
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(page.getByRole("link", { name: "Client 01 operations dashboard", exact: true })).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expectNoHorizontalOverflow(page);
+  }
+  const context = await browser.newContext({ javaScriptEnabled: false, baseURL });
+  const gatePage = await context.newPage();
+  for (const lang of ["ar", "he"]) {
+    await gatePage.goto("/gate/password?lang=" + lang);
+    await expect(gatePage.locator("html")).toHaveAttribute("lang", lang);
+    await expect(gatePage.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(gatePage.locator("script")).toHaveCount(0);
+    await expectNoHorizontalOverflow(gatePage);
+  }
+  await context.close();
 });

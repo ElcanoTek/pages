@@ -32,10 +32,27 @@ func Normalize(value string) string {
 	tag := strings.ToLower(strings.TrimSpace(value))
 	base, _, _ := strings.Cut(tag, "-")
 	switch base {
-	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko":
+	case "iw":
+		return "he"
+	case "en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he":
 		return base
 	}
 	return ""
+}
+
+// Dir returns the writing direction ("rtl" or "ltr") for a language tag.
+func Dir(lang string) string {
+	switch Normalize(lang) {
+	case "ar", "he":
+		return "rtl"
+	default:
+		return "ltr"
+	}
+}
+
+// Dir returns the writing direction ("rtl" or "ltr") for the locale.
+func (l Locale) Dir() string {
+	return Dir(l.Language)
 }
 
 // First supplies English for helpers called without a request, including CLI
@@ -109,7 +126,7 @@ var catalogs = loadCatalogs()
 
 func loadCatalogs() map[string]map[string]string {
 	out := map[string]map[string]string{}
-	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko"} {
+	for _, lang := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"} {
 		data, err := fs.ReadFile(pages.Public(), "shell-assets/i18n/"+lang+".json")
 		if err != nil {
 			panic(err)

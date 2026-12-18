@@ -218,6 +218,9 @@ a.btn:hover { text-decoration: none; }
 input, select, textarea { min-width: 0; }
 .select-wrap { display: block; min-width: 0; }
 .select-wrap select { color: var(--color-text-primary); }
+[dir="rtl"] .select-wrap select { padding-right: var(--space-control-inline); padding-left: 2rem; }
+[dir="rtl"] .select-icon { right: auto; left: 0.625rem; }
+[dir="rtl"] .page-switcher__step span { display: inline-block; transform: scaleX(-1); }
 .language-picker-wrap { max-width: 8.5rem; }
 .language-picker { font-size: var(--font-size-caption); }
 /* Dress file input chrome to match Flag secondary controls. */
@@ -240,7 +243,7 @@ input[type="file"]:hover::file-selector-button { border-color: var(--color-accen
 .form-stack { display: grid; gap: var(--space-5); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .form-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-3); }
-.form-status { min-height: 1.25rem; margin-right: auto; color: var(--color-text-muted); font-size: var(--font-size-caption); }
+.form-status { min-height: 1.25rem; margin-inline-end: auto; color: var(--color-text-muted); font-size: var(--font-size-caption); }
 
 /* Segmented control layout overrides so multi-word localized labels wrap cleanly down to 320px */
 .seg { max-width: 100%; flex-shrink: 1; }

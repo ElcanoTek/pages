@@ -117,7 +117,7 @@ func Standalone(o StandaloneOptions, locales ...i18n.Locale) string {
 		kicker = `<p class="kicker">` + Esc(o.Kicker) + `</p>`
 	}
 	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="` + locale.Language + `" data-theme="dark"><head>
+	b.WriteString(`<!doctype html><html lang="` + locale.Language + `" dir="` + locale.Dir() + `" data-theme="dark"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
 <title>` + Esc(o.Title) + `</title>
 <link rel="icon" href="` + base + `/logos/elcano-mark-favicon.svg" type="image/svg+xml">
