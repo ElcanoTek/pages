@@ -38,6 +38,9 @@ func TestDashboardLanguagePreference(t *testing.T) {
 		{"/admin?lang=ru", "", "en", "ru", "ltr", ""},
 		{"/admin?lang=ar", "", "en", "ar", "rtl", ""},
 		{"/admin?lang=iw", "", "en", "he", "rtl", ""},
+		{"/admin?lang=pl", "", "en", "pl", "ltr", ""},
+		{"/admin?lang=nl", "", "en", "nl", "ltr", ""},
+		{"/admin?lang=tr", "", "en", "tr", "ltr", ""},
 	} {
 		r := e.get(tc.path, opt{cookie: e.adminCk + "; " + tc.cookie, headers: map[string]string{"Accept-Language": tc.accept}})
 		wantHTML := `lang="` + tc.language + `" dir="` + tc.dir + `"`

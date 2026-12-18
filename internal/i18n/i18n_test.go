@@ -42,6 +42,9 @@ func TestRequestPreference(t *testing.T) {
 		{"hebrew cookie", "/", "elcano_language=he-IL", "en", "he", false},
 		{"legacy hebrew query", "/?lang=iw-IL", "", "en", "he", true},
 		{"legacy hebrew browser", "/", "", "iw,en;q=0.5", "he", false},
+		{"polish query", "/?lang=pl-PL", "", "en", "pl", true},
+		{"dutch browser", "/", "", "nl-NL,en;q=0.5", "nl", false},
+		{"turkish cookie", "/", "elcano_language=tr-TR", "en", "tr", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", tc.path, nil)
@@ -141,7 +144,7 @@ func TestStaticServerMessagesHaveTranslations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he"} {
+			for _, language := range []string{"es", "pt", "de", "fr", "it", "hi", "bn", "uk", "zh", "ja", "ko", "ru", "ar", "he", "pl", "nl", "tr"} {
 				if _, exists := catalogs[language][source]; !exists {
 					t.Errorf("%s: %s missing %q", path, language, source)
 				}
@@ -175,6 +178,9 @@ func TestDir(t *testing.T) {
 		{"iw", "rtl"},
 		{"iw-IL", "rtl"},
 		{"ru", "ltr"},
+		{"pl", "ltr"},
+		{"nl", "ltr"},
+		{"tr", "ltr"},
 		{"en", "ltr"},
 		{"es", "ltr"},
 		{"", "ltr"},

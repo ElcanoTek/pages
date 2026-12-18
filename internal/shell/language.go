@@ -27,6 +27,9 @@ var languageNames = []struct{ tag, name string }{
 	{"ru", "Русский"},
 	{"ar", "العربية"},
 	{"he", "עברית"},
+	{"pl", "Polski"},
+	{"nl", "Nederlands"},
+	{"tr", "Türkçe"},
 }
 
 var languageBootstrapTemplate = template.Must(template.New("language-bootstrap").Parse(`<script type="application/json" id="pages-i18n">{{.}}</script>`))
