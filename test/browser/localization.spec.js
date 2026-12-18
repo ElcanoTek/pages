@@ -38,7 +38,7 @@ for(const language of ["es","pt"]) {
     await page.getByRole("link",{name:"Client 01 operations dashboard",exact:true}).click();
     await expect(page).toHaveURL(new RegExp("lang="+language));
     await expect(page.getByRole("heading",{level:1,name:"Client 01 operations dashboard"})).toBeVisible();
-    await expect(page.getByRole("heading",{name:language==="es"?"Configuración":"Definições",exact:true})).toBeVisible();
+    await expect(page.getByRole("heading",{name:language==="es"?"Configuración":"Configurações",exact:true})).toBeVisible();
     await page.goto("/admin/long/client/q2-report?lang="+language);
     await expect(page.locator("#preview-open-full")).toHaveAttribute("href",new RegExp("lang="+language));
     await page.goto("/admin/templates?lang="+language);
@@ -90,7 +90,7 @@ test("denied storage still permits language changes and section navigation",asyn
   await expect(page.getByRole("heading",{level:1,name:"Biblioteca de modelos"})).toBeVisible();
   await page.route("**/logout*", route => route.fulfill({status:200, contentType:"text/html", body:"<!doctype html><title>Signed out</title>"}));
   await page.locator("button.header-signout").click();
-  await page.getByRole("dialog").getByRole("button",{name:"Terminar sessão",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Sair",exact:true}).click();
   await expect(page).toHaveURL(/\/logout\?lang=pt$/);
 });
 

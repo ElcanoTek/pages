@@ -39,7 +39,7 @@ test("API errors translate owned wording while names and code values remain verb
   assert.equal(pt("portal not found"), "Portal não encontrado");
   const slug = '<img src=x onerror=alert(1)>/{0}/Northwind';
   assert.equal(es("page not found: " + slug), "Página no encontrada: " + slug);
-  assert.equal(pt('sources[2].partition.by must be "date"'), 'sources[2].partition.by tem de ser "date"');
+  assert.equal(pt('sources[2].partition.by must be "date"'), 'sources[2].partition.by deve ser "date"');
   assert.equal(es("can only approve a pending version (status=draft)"), "Solo se puede aprobar una versión pendiente (status=draft)");
   assert.equal(es("not the known error: portal not found"), "not the known error: portal not found");
   assert.equal(pt("Unknown upstream diagnostic: <script>{0}</script>"), "Unknown upstream diagnostic: <script>{0}</script>");
@@ -67,7 +67,7 @@ test("preflight summaries and complete plural variants avoid English grammar fra
   const pages = ' built from Northwind; pass force to retire it anyway. Those pages keep serving, but they lose their design provenance and can no longer be re-rendered from it. Call list_template_pages first to see which.';
   assert.ok(es('1 page was' + pages).startsWith('Se creó 1 página a partir de Northwind;'));
   assert.ok(pt('3 pages were' + pages).startsWith('Foram criadas 3 páginas a partir de Northwind;'));
-  assert.equal(pt('must NOT have fewer than 2 characters'), 'NÃO pode ter menos de 2 carateres');
+  assert.equal(pt('must NOT have fewer than 2 characters'), 'NÃO pode ter menos de 2 caracteres');
 });
 
 test("English and unknown input stay byte-identical, including unusual placeholders and whitespace", () => {
@@ -97,7 +97,7 @@ test("refresh health localizes owned dates and outcome captions without translat
   assert.equal(pt.healthReason(raw,{last_check_detail:"portal not found"}),"portal not found");
   assert.equal(pt.healthReason(raw),"portal not found");
   const reason = pt.healthReason({health:"blocked",health_reason:"The latest refresh run recorded source unreachable on Oct 20, with no detail."},{last_check_detail:null});
-  assert.equal(reason,'A última atualização registou «Fonte inacessível» em 20/10, sem detalhes.');
+  assert.equal(reason,'A última atualização registrou "Fonte inacessível" em 20/10, sem detalhes.');
   const overdue = pt.healthReason({health:"overdue",health_reason:"Expected a refresh at Oct 22 15:00 UTC; last activity Oct 20."});
   assert.ok(overdue.startsWith("Era esperada uma atualização em "));
   assert.ok(overdue.includes("15:00 UTC"));

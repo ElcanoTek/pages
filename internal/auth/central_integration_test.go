@@ -776,12 +776,12 @@ func TestCentralCallbackRetainsLanguage(t *testing.T) {
 		{"es", "error=access_denied", "Tu cuenta no tiene acceso a Pages", 200, 403},
 		{"pt", "error=access_denied", "A sua conta não tem acesso ao Pages", 200, 403},
 		{"es", "", "No se ha completado el inicio de sesión", 200, 400},
-		{"pt", "", "O início de sessão não foi concluído", 200, 400},
+		{"pt", "", "O login não foi concluído", 200, 400},
 		{"es", "code=expired", "El inicio de sesión ha caducado", 200, 400},
-		{"pt", "code=expired", "O início de sessão expirou", 200, 400},
-		{"es", "code=expired&lang=pt", "O início de sessão expirou", 200, 400},
+		{"pt", "code=expired", "O login expirou", 200, 400},
+		{"es", "code=expired&lang=pt", "O login expirou", 200, 400},
 		{"es", "code=outage", "El servicio de inicio de sesión no está disponible", 500, 502},
-		{"pt", "code=outage", "O serviço de início de sessão está indisponível", 500, 502},
+		{"pt", "code=outage", "O serviço de login está indisponível", 500, 502},
 	} {
 		t.Run(tc.language+tc.query, func(t *testing.T) {
 			start := h.req("GET", "/auth/login?next="+url.QueryEscape("/admin/templates?workspace=2&lang="+tc.language), "", nil, nil)
