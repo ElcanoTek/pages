@@ -11,7 +11,17 @@ import (
 	"github.com/ElcanoTek/pages/internal/i18n"
 )
 
-var languageNames = []struct{ tag, name string }{{"en", "English"}, {"es", "Español"}, {"pt", "Português"}}
+var languageNames = []struct{ tag, name string }{
+	{"en", "English"},
+	{"es", "Español"},
+	{"pt", "Português"},
+	{"de", "Deutsch"},
+	{"fr", "Français"},
+	{"it", "Italiano"},
+	{"hi", "हिन्दी"},
+	{"bn", "বাংলা"},
+	{"uk", "Українська"},
+}
 
 var languageBootstrapTemplate = template.Must(template.New("language-bootstrap").Parse(`<script type="application/json" id="pages-i18n">{{.}}</script>`))
 

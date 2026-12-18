@@ -1,8 +1,8 @@
 # Interface language
 
-Pages supports English, Spanish, and Portuguese. Choose **Language** in the dashboard header. The page reloads with the selected language and keeps the current URL parameters and fragment, including the selected workspace or portal. Password prompts, portal indexes, and error pages offer language links that work without JavaScript.
+Pages supports English, Spanish, Portuguese, German, French, Italian, Hindi, Bengali, and Ukrainian. Choose **Language** in the dashboard header. The page reloads with the selected language and keeps the current URL parameters and fragment, including the selected workspace or portal. Password prompts, portal indexes, and error pages offer language links that work without JavaScript.
 
-An explicit `lang=en`, `lang=es`, or `lang=pt` query parameter takes precedence. The dashboard then uses a saved browser preference, a host-only preference cookie, the browser's supported languages, or English. Spanish and Portuguese regional browser tags select the corresponding language; Portuguese interface copy uses European Portuguese vocabulary.
+An explicit `lang=en`, `lang=es`, `lang=pt`, `lang=de`, `lang=fr`, `lang=it`, `lang=hi`, `lang=bn`, or `lang=uk` query parameter takes precedence. The dashboard then uses a saved browser preference, a host-only preference cookie, the browser's supported languages, or English. Regional browser tags select the corresponding base language; Portuguese interface copy uses European Portuguese vocabulary.
 
 Choosing a language stores `elcano.language` in local storage and `elcano_language` in a host-only, SameSite=Lax cookie. HTTPS uses Secure cookies. If the browser denies either storage mechanism, the language in the URL still works and follows Pages navigation. Scriptless pages use the URL, their host's cookie if present, and the request's browser-language preferences.
 
@@ -10,7 +10,7 @@ Language changes affect Pages controls and guidance. They do not translate custo
 
 ## Maintaining translations
 
-`public/shell-assets/i18n/es.json` and `pt.json` are source-keyed catalogs shared by Go and browser code. English text is the source. Use `locale.T("Message {0}", value)` in Go and `t("Message {0}", value)` in browser modules. Interpolation runs once; values remain data. Escape rendered HTML with the existing shell helpers and use DOM text nodes in browser code.
+`public/shell-assets/i18n/<lang>.json` (`es`, `pt`, `de`, `fr`, `it`, `hi`, `bn`, `uk`) are source-keyed catalogs shared by Go and browser code. English text is the source. Use `locale.T("Message {0}", value)` in Go and `t("Message {0}", value)` in browser modules. Interpolation runs once; values remain data. Escape rendered HTML with the existing shell helpers and use DOM text nodes in browser code.
 
 Keep complete sentences and separate singular/plural forms. Preserve numeric placeholders, code, URLs, commands, and identifiers. Mark a static Go message that is selected dynamically with `i18n.Source` so catalog coverage can find it. Never apply translation to arbitrary user content or HTML.
 

@@ -10,7 +10,7 @@
   const COOKIE_NAME = "elcano_language";
   function normalize(value) {
     const tag = String(value || "").trim().toLowerCase().split("-")[0];
-    return ["en", "es", "pt"].includes(tag) ? tag : "";
+    return ["en", "es", "pt", "de", "fr", "it", "hi", "bn", "uk"].includes(tag) ? tag : "";
   }
   function resolve({ search = "", storage, cookie = "", languages = [] } = {}) {
     const query = normalize(new URLSearchParams(search).get("lang"));
