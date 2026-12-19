@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Cmd is one external command.
@@ -85,9 +86,17 @@ type Runner interface {
 // Exec is the real Runner, backed by os/exec.
 type Exec struct{}
 
+// waitDelay bounds how long Run waits for a command's output pipes to close
+// after the command has exited or its context has been cancelled. A child the
+// command started (git's git-remote-https, for one) can inherit stdout and
+// outlive it; without a bound, Wait blocks until that child exits, so a
+// context timeout never takes effect. A variable so tests can shorten it.
+var waitDelay = 10 * time.Second
+
 // Run implements Runner.
 func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
+	cmd.WaitDelay = waitDelay
 	cmd.Env = c.Env
 	cmd.Dir = c.Dir
 	cmd.Stdin = c.Stdin
@@ -102,7 +111,9 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	err := cmd.Run()
 	res := Result{ExitCode: 0, Stdout: out.String(), Stderr: errb.String()}
-	if err == nil {
+	// ErrWaitDelay means the command itself exited 0 and only a leftover child
+	// still held its output open: the command succeeded.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return res, nil
 	}
 	var ee *exec.ExitError
