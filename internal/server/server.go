@@ -382,6 +382,7 @@ var (
 	rtTemplates = route.New[routeFunc](http.MethodGet, "/admin/templates", nil)
 	rtPortals   = route.New[routeFunc](http.MethodGet, "/admin/portals", nil)
 	rtAdminSlug = route.New[routeFunc](http.MethodGet, "/admin/*slug", nil)
+	rtAuthLogin = route.New[routeFunc](http.MethodGet, "/auth/login", nil)
 	rtRoot      = route.New[routeFunc](http.MethodGet, "/", nil)
 	logoutRE    = route.Pattern("/logout")
 )
@@ -445,6 +446,10 @@ func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 	})):
 	case under(p, "/api/v1"):
 		s.apiH.ServeHTTP(w, r)
+	// Sign-in redirect for elcano cookie mode (central mode owns /auth/login
+	// upstream). Validates `next` as a safe local path so admin screens can
+	// send expired sessions to /auth/login?next=<current path> in both modes.
+	case s.central == nil && run(&rtAuthLogin, s.elcanoLogin):
 	// Logout is owned by the auth service (it clears the shared cookie). 303
 	// so the browser re-issues as GET. In central mode the sign-in surface
 	// owns /logout (served upstream).
@@ -472,6 +477,32 @@ func (s *Server) welcome(w http.ResponseWriter, r *http.Request, _ route.Params)
 	httpx.SendHTML(w, r, http.StatusOK, shell.Welcome(email, env.ContentOrigin(), shell.WelcomeOptions{
 		CSRF: csrf.Mint(email), Compose: compose.Enabled(),
 	}, i18n.FromRequest(r)))
+}
+
+// elcanoLogin is GET /auth/login when PAGES_AUTH_MODE=elcano. It mirrors
+// central mode's /auth/login?next= contract so admin screens can link to one
+// sign-in route regardless of auth mode.
+func (s *Server) elcanoLogin(w http.ResponseWriter, r *http.Request, _ route.Params) {
+	nextRaw := "/admin"
+	if q := httpx.QueryParam(r, "next"); q.Present {
+		nextRaw, _ = q.String() // an array is not a string: SafeLocalPath("") → /admin
+	}
+	next := i18n.FromRequest(r).URL(central.SafeLocalPath(nextRaw))
+	w.Header().Set("Cache-Control", "no-store")
+	sess, err := s.auth.Resolve(r)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if sess != nil {
+		httpx.Redirect(w, r, http.StatusSeeOther, next)
+		return
+	}
+	if s.devLogin != nil {
+		httpx.Redirect(w, r, http.StatusSeeOther, "/__dev/login?next="+httpx.EncodeURIComponent(next))
+		return
+	}
+	httpx.Redirect(w, r, http.StatusSeeOther, s.auth.LoginRedirectURLFor(r, next))
 }
 
 type meBody struct {

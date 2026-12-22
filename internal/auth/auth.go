@@ -322,7 +322,11 @@ func (a *Authenticator) Resolve(r *http.Request) (*Session, error) {
 
 // LoginRedirectURL is where an anonymous request is sent to sign in.
 func (a *Authenticator) LoginRedirectURL(r *http.Request) string {
-	target := httpx.OriginalURL(r)
+	return a.LoginRedirectURLFor(r, httpx.OriginalURL(r))
+}
+
+// LoginRedirectURLFor builds the sign-in redirect URL returning to target.
+func (a *Authenticator) LoginRedirectURLFor(r *http.Request, target string) string {
 	if a.central != nil {
 		if target == "" {
 			target = "/admin"

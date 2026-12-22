@@ -179,16 +179,85 @@
     return encodeURIComponent(String(value ?? ""));
   }
 
-  // The single error-message policy for the whole admin UI: the server's own
-  // words translated at presentation when known, else the original text or status. `text` is deliberately unused — a
-  // non-JSON body (an nginx 502 page, say) must never reach a toast, so it is
-  // kept on error.text instead. The parameter documents that decision.
+  // The single error-message policy for the whole admin UI: 401 is always a
+  // clear session-expired prompt; otherwise the server's own words translated
+  // at presentation when known, else the original text or status. `text` is
+  // deliberately unused — a non-JSON body (an nginx 502 page, say) must never
+  // reach a toast, so it is kept on error.text instead. The parameter
+  // documents that decision.
   function describeError(status, body, text) {
     void text;
+    if (status === 401) return t("Your session has expired. Sign in again to continue.");
     const usable = (value) => (typeof value === "string" && value.trim() ? value : null);
     const value = body && (usable(body.error) || usable(body.message));
     const messages = typeof window !== "undefined" && window.PagesMessages ? window.PagesMessages : require("./messages.js");
     return value ? messages.message(value) : t("Request failed ({0})", status);
+  }
+
+  function isAdminPath(pathname) {
+    return /^\/admin(?:\/|$)/.test(String(pathname || ""));
+  }
+
+  // The sign-in destination for an expired admin session, keeping the current
+  // admin path and query (and any explicit language preference) as the return
+  // target. /auth/login validates `next` as a safe local path in both central
+  // and elcano cookie modes.
+  function signInUrl(locationObj) {
+    const source = locationObj || (typeof window !== "undefined" ? window.location : null);
+    const pathname = source && typeof source.pathname === "string" ? source.pathname : "";
+    const search = source && typeof source.search === "string" ? source.search : "";
+    let next = isAdminPath(pathname) ? `${pathname}${search}` : "/admin";
+    if (next.length > 2048 || next.startsWith("//") || next.includes("\\")) next = "/admin";
+    const explicit = locationObj
+      ? I18N.normalize(new URLSearchParams(search).get("lang"))
+      : undefined;
+    return I18N.withLanguage(`/auth/login?next=${encodeURIComponent(next)}`, explicit || undefined);
+  }
+
+  let activeSessionExpired = null;
+
+  function sessionExpiredDialog(options = {}) {
+    if (typeof window === "undefined" || typeof document === "undefined" || !document.body) return null;
+    const loc = options.location || window.location;
+    if (!options.force && !isAdminPath(loc && loc.pathname)) return null;
+
+    const href = signInUrl(options.location);
+    if (activeSessionExpired && activeSessionExpired.dialog.isConnected && activeSessionExpired.dialog.open) {
+      activeSessionExpired.signInLink.setAttribute("href", href);
+      return activeSessionExpired;
+    }
+
+    const modal = makeDialog({
+      title: t("Your session has expired"),
+      kicker: t("Sign-in"),
+      description: t("Sign in again to continue. You'll return to this page."),
+      closeLabel: t("Close dialog"),
+      onClose() {
+        if (activeSessionExpired && activeSessionExpired.dialog === modal.dialog) {
+          activeSessionExpired = null;
+        }
+        modal.dialog.remove();
+      },
+    });
+    modal.dialog.dataset.sessionExpired = "true";
+
+    const dismiss = el("button", { class: "btn btn-secondary", type: "button" }, t("Dismiss"));
+    dismiss.addEventListener("click", () => modal.requestClose("dismiss"));
+
+    const signInLink = el("a", { class: "btn btn-primary", href }, t("Sign in again"));
+    modal.actions.append(dismiss, signInLink);
+
+    modal.signInLink = signInLink;
+    activeSessionExpired = modal;
+
+    if (typeof modal.dialog.showModal === "function") {
+      modal.open(options.trigger);
+    } else {
+      if (!modal.dialog.isConnected) document.body.append(modal.dialog);
+      modal.dialog.setAttribute("open", "");
+    }
+    signInLink.focus();
+    return modal;
   }
 
   // ── the admin JSON API ──────────────────────────────────────────────────────
@@ -269,13 +338,15 @@
       parsed = null;
     }
     if (!response.ok) {
+      const sessionExpired = response.status === 401;
       const failure = new Error(describeError(response.status, parsed, text));
       failure.status = response.status;
-      failure.code = (parsed && parsed.code) ?? null;
+      failure.code = sessionExpired ? "session_expired" : ((parsed && parsed.code) ?? null);
       failure.body = parsed;
       failure.text = String(text || "").slice(0, ERROR_TEXT_CAP);
       failure.method = verb;
       failure.url = url;
+      if (sessionExpired) sessionExpiredDialog();
       throw failure;
     }
     return parsed == null ? {} : parsed;
@@ -385,6 +456,13 @@
   // a Try again button; the template library and partner portals had none, and
   // portals said "Could not" where everything else says "Couldn't".
   function loadFailed(noun, error, retry) {
+    if (error && (error.status === 401 || error.code === "session_expired")) {
+      return errorState(
+        t("Your session has expired"),
+        t("Your session has expired. Sign in again to continue."),
+        el("a", { class: "btn btn-primary", href: signInUrl() }, t("Sign in again"))
+      );
+    }
     // request() guarantees .message is a displayable sentence — a server's own
     // words when it sent any, "Request failed (503)" when it did not.
     const reason = (error && error.message) || t("Something went wrong.");
@@ -803,10 +881,15 @@
       else if (success) toast(success);
       return { ok: true, cancelled: false, result, error: null };
     } catch (error) {
-      const message = typeof failure === "function"
-        ? failure(error)
-        : failure ? `${failure}: ${error.message}` : error.message;
-      toast(message, { tone: "error" });
+      const sessionDialogShown = Boolean(
+        error && error.status === 401 && activeSessionExpired && activeSessionExpired.dialog.isConnected && activeSessionExpired.dialog.open
+      );
+      if (!sessionDialogShown) {
+        const message = typeof failure === "function"
+          ? failure(error)
+          : failure ? `${failure}: ${error.message}` : error.message;
+        toast(message, { tone: "error" });
+      }
       return { ok: false, cancelled: false, result: null, error };
     } finally {
       // isConnected: a button a re-render inside `run` already replaced must not
@@ -875,6 +958,8 @@
     request,
     requestScope,
     describeError,
+    signInUrl,
+    sessionExpiredDialog,
     formatWhen,
     timeWhen,
     formatCount,

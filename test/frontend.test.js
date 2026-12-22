@@ -15,6 +15,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const pageSwitcher = require("../public/shell-assets/page-switcher");
 const UI = require("../public/shell-assets/primitives");
@@ -88,7 +89,7 @@ test("primitives: the module loads outside a browser and exports the shared surf
   // or requiring it here (and therefore covering any of it) stops working.
   const expected = [
     "el", "icon",
-    "bootstrap", "request", "requestScope", "describeError",
+    "bootstrap", "request", "requestScope", "describeError", "signInUrl", "sessionExpiredDialog",
     "formatWhen", "timeWhen", "formatCount", "slugPath", "pathSegment",
     "field", "runAction",
     "loadingContent", "errorState", "emptyState",
@@ -196,6 +197,41 @@ test("primitives: describeError prefers the server's message, then the status", 
   assert.equal(
     UI.describeError(502, null, "<html><head><title>502 Bad Gateway</title></head></html>"),
     "Request failed (502)"
+  );
+  // 401 always presents the localized session-expiry message rather than raw
+  // server/proxy wording such as "not signed in" or "Unauthorized".
+  assert.equal(
+    UI.describeError(401, { error: "not signed in", code: "no_session" }),
+    "Your session has expired. Sign in again to continue."
+  );
+  assert.equal(
+    UI.describeError(401, { error: "Unauthorized" }),
+    "Your session has expired. Sign in again to continue."
+  );
+  assert.equal(
+    UI.describeError(401, null, "<html>401 Unauthorized</html>"),
+    "Your session has expired. Sign in again to continue."
+  );
+});
+
+test("primitives: signInUrl preserves safe admin return paths and explicit language", () => {
+  assert.equal(UI.signInUrl({ pathname: "/admin", search: "" }), "/auth/login?next=%2Fadmin");
+  assert.equal(
+    UI.signInUrl({ pathname: "/admin/northwind/q2", search: "?workspace=2" }),
+    "/auth/login?next=%2Fadmin%2Fnorthwind%2Fq2%3Fworkspace%3D2"
+  );
+  assert.equal(
+    UI.signInUrl({ pathname: "/admin/templates", search: "?workspace=2&lang=es" }),
+    "/auth/login?next=%2Fadmin%2Ftemplates%3Fworkspace%3D2%26lang%3Des&lang=es"
+  );
+  // Non-admin, login, and unsafe paths fall back to /admin.
+  for (const pathname of ["/auth/login", "/login", "/signed-out", "/", "/admin-other", "//evil.example/admin", "/admin\\evil"]) {
+    assert.equal(UI.signInUrl({ pathname, search: "" }), "/auth/login?next=%2Fadmin", pathname);
+  }
+  assert.equal(
+    UI.signInUrl({ pathname: "/admin/" + "a".repeat(2100), search: "" }),
+    "/auth/login?next=%2Fadmin",
+    "oversized path falls back to /admin"
   );
 });
 
@@ -314,6 +350,188 @@ test("primitives: a rejected request throws the documented error object", async 
     assert.equal(error.message, "Failed to fetch");
     assert.ok(error.cause instanceof TypeError);
   });
+
+  // HTTP 401 normalizes to code="session_expired" and a clear localized message.
+  await withFetchStub(() => jsonResponse(401, { error: "not signed in", code: "no_session" }), async () => {
+    const error = await UI.request("/api/v1/admin/pages").then(() => null, (thrown) => thrown);
+    assert.ok(error instanceof Error);
+    assert.equal(error.status, 401);
+    assert.equal(error.code, "session_expired");
+    assert.equal(error.message, "Your session has expired. Sign in again to continue.");
+    assert.deepEqual(error.body, { error: "not signed in", code: "no_session" });
+    assert.equal(error.method, "GET");
+    assert.equal(error.url, "/api/v1/admin/pages");
+  });
+
+  // 403 is authorization, not session expiry — keep the server's code/message.
+  await withFetchStub(() => jsonResponse(403, { error: "Elcano staff only", code: "not_admin" }), async () => {
+    const error = await UI.request("/api/v1/admin/pages").then(() => null, (thrown) => thrown);
+    assert.equal(error.status, 403);
+    assert.equal(error.code, "not_admin");
+    assert.equal(error.message, "Elcano staff only");
+  });
+});
+
+test("primitives: 401 session-expiry dialog opens once on admin pages and never on public/non-401 failures", async () => {
+  function bootBrowserPrimitives({ pathname, search = "", language = "en", fetchImpl }) {
+    const bodyChildren = [];
+    const makeNode = (tag) => {
+      const listeners = {};
+      const node = {
+        nodeType: 1,
+        tagName: String(tag).toUpperCase(),
+        attributes: {},
+        dataset: {},
+        children: [],
+        childNodes: [],
+        open: false,
+        isConnected: false,
+        focused: false,
+        returnValue: "",
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k]; },
+        addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
+        dispatchEvent(name, ev = {}) { (listeners[name] || []).forEach((fn) => fn(ev)); },
+        append(...items) {
+          for (const item of items) {
+            if (!item) continue;
+            this.children.push(item);
+            this.childNodes.push(item);
+            if (this === document.body) {
+              bodyChildren.push(item);
+              item.isConnected = true;
+            }
+          }
+        },
+        remove() {
+          this.isConnected = false;
+          const idx = bodyChildren.indexOf(this);
+          if (idx >= 0) bodyChildren.splice(idx, 1);
+        },
+        focus() { this.focused = true; document.activeElement = this; },
+        showModal() { this.open = true; },
+        close(value = "") {
+          this.open = false;
+          this.returnValue = value;
+          this.dispatchEvent("close");
+        },
+      };
+      return node;
+    };
+    const body = makeNode("body");
+    body.isConnected = true;
+    const document = {
+      body,
+      activeElement: body,
+      currentScript: null,
+      createElement: makeNode,
+      createElementNS: (_ns, tag) => makeNode(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    };
+    const catalogPath = path.join(__dirname, "../public/shell-assets/i18n", `${language}.json`);
+    const catalog = language === "en" ? {} : JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+    const I18N = require("../public/shell-assets/i18n.js");
+    const t = I18N.translator(language, catalog);
+    const href = `https://pages.example${pathname}${search}`;
+    const window = {
+      document,
+      location: { pathname, search, href, origin: "https://pages.example" },
+      PagesI18n: {
+        language,
+        locale: language,
+        t,
+        normalize: I18N.normalize,
+        withLanguage(target, selected) {
+          const explicit = selected || I18N.normalize(new URLSearchParams(search).get("lang"));
+          if (!explicit) return target;
+          const url = new URL(target, href);
+          url.searchParams.set("lang", explicit);
+          return url.pathname + url.search + url.hash;
+        },
+      },
+      setTimeout,
+      clearTimeout,
+    };
+    const ctx = { window, document, URL, URLSearchParams, fetch: fetchImpl, console };
+    for (const file of ["messages.js", "primitives.js"]) {
+      vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/shell-assets", file), "utf8"), ctx);
+    }
+    const dialogs = () => bodyChildren.filter((n) => n.tagName === "DIALOG" && n.dataset.sessionExpired === "true");
+    return { UI: window.PagesUI, dialogs };
+  }
+
+  // Parallel 401s on an admin screen produce exactly one dialog with preserved return URL.
+  const admin = bootBrowserPrimitives({
+    pathname: "/admin/northwind/q2",
+    search: "?workspace=2",
+    fetchImpl: async () => jsonResponse(401, { error: "not signed in", code: "no_session" }),
+  });
+  const results = await Promise.allSettled([
+    admin.UI.request("/api/v1/admin/pages/northwind/q2"),
+    admin.UI.request("/api/v1/admin/pages"),
+    admin.UI.request("/api/v1/admin/workspaces"),
+  ]);
+  for (const r of results) {
+    assert.equal(r.status, "rejected");
+    assert.equal(r.reason.status, 401);
+    assert.equal(r.reason.code, "session_expired");
+    assert.equal(r.reason.message, "Your session has expired. Sign in again to continue.");
+  }
+  assert.equal(admin.dialogs().length, 1, "parallel 401s must not stack dialogs");
+  assert.equal(admin.dialogs()[0].open, true);
+  // Find the primary Sign in again anchor inside the dialog tree.
+  const findLinks = (node) => [
+    ...(node.tagName === "A" ? [node] : []),
+    ...(node.children || []).flatMap(findLinks),
+  ];
+  const links = findLinks(admin.dialogs()[0]);
+  assert.equal(links.length, 1);
+  assert.equal(links[0].getAttribute("href"), "/auth/login?next=%2Fadmin%2Fnorthwind%2Fq2%3Fworkspace%3D2");
+  assert.equal(links[0].focused, true, "Sign in again receives focus");
+
+  // Dismissing clears the active guard so a subsequent 401 can prompt again.
+  admin.dialogs()[0].close("dismiss");
+  assert.equal(admin.dialogs().length, 0);
+  await assert.rejects(() => admin.UI.request("/api/v1/admin/pages"), (err) => err.code === "session_expired");
+  assert.equal(admin.dialogs().length, 1);
+
+  // Non-401 failures (403, 500, network) never open the session-expired dialog.
+  for (const fail of [
+    async () => jsonResponse(403, { error: "Elcano staff only", code: "not_admin" }),
+    async () => jsonResponse(500, { error: "internal error", code: "internal_error" }),
+    async () => { throw new TypeError("Failed to fetch"); },
+  ]) {
+    const other = bootBrowserPrimitives({ pathname: "/admin", fetchImpl: fail });
+    await assert.rejects(() => other.UI.request("/api/v1/admin/pages"));
+    assert.equal(other.dialogs().length, 0);
+  }
+
+  // Login / public pages never open the session-expired dialog on 401.
+  for (const pathname of ["/auth/login", "/login", "/signed-out", "/"]) {
+    const pub = bootBrowserPrimitives({
+      pathname,
+      fetchImpl: async () => jsonResponse(401, { error: "not signed in", code: "no_session" }),
+    });
+    await assert.rejects(() => pub.UI.request("/api/v1/admin/pages"), (err) => err.status === 401 && err.code === "session_expired");
+    assert.equal(pub.dialogs().length, 0, `401 on ${pathname} must not show admin dialog`);
+  }
+
+  // Localized Spanish admin page translates the error message and carries lang=es on the login URL.
+  const es = bootBrowserPrimitives({
+    pathname: "/admin/templates",
+    search: "?lang=es",
+    language: "es",
+    fetchImpl: async () => jsonResponse(401, { error: "not signed in", code: "no_session" }),
+  });
+  const esErr = await es.UI.request("/api/v1/admin/templates").then(() => null, (e) => e);
+  assert.equal(esErr.message, "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.");
+  assert.equal(es.dialogs().length, 1);
+  assert.equal(
+    findLinks(es.dialogs()[0])[0].getAttribute("href"),
+    "/auth/login?next=%2Fadmin%2Ftemplates%3Flang%3Des&lang=es"
+  );
 });
 
 test("primitives: requestScope binds a path prefix and nothing else", async () => {

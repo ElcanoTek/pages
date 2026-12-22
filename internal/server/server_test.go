@@ -125,6 +125,7 @@ func TestShellHeadersEverywhere(t *testing.T) {
 		{"PUT", "/upload/nope", "x", 0},
 		{"GET", "/export/a/b", "", 0},
 		{"POST", "/mcp", "{}", 503},
+		{"GET", "/auth/login", "", 303},
 		{"GET", "/logout", "", 303},
 		{"DELETE", "/admin", "", 404},
 	}
@@ -340,6 +341,70 @@ func TestMeRootLogout(t *testing.T) {
 	if r := e.get("/logout", opt{host: contentHost}); r.status == 303 {
 		t.Fatal("content host has a /logout handoff")
 	}
+}
+
+func TestElcanoAuthLogin(t *testing.T) {
+	e := setup(t, func() { t.Setenv("AUTH_LOGIN_URL", "https://auth.northwind.example/") })
+
+	// Default target is /admin, never cached.
+	r := e.get("/auth/login", opt{})
+	if r.status != 303 || r.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("/auth/login = %d cache=%q", r.status, r.header.Get("Cache-Control"))
+	}
+	if dest, err := url.Parse(r.header.Get("Location")); err != nil || dest.Host != "auth.northwind.example" || !strings.HasSuffix(dest.Query().Get("return_to"), "/admin") {
+		t.Fatalf("/auth/login location = %q", r.header.Get("Location"))
+	}
+
+	// Preserves safe admin return path, query, HTTPS proxy scheme, and explicit language.
+	r = e.get("/auth/login?next=%2Fadmin%2Fadm%3Fworkspace%3D2&lang=es-MX", opt{headers: map[string]string{"X-Forwarded-Proto": "https"}})
+	if r.status != 303 {
+		t.Fatalf("localized /auth/login = %d", r.status)
+	}
+	dest, err := url.Parse(r.header.Get("Location"))
+	if err != nil || dest.Query().Get("lang") != "es" {
+		t.Fatalf("localized /auth/login location = %q", r.header.Get("Location"))
+	}
+	if rt := dest.Query().Get("return_to"); !strings.HasPrefix(rt, "https://") || !strings.HasSuffix(rt, "/admin/adm?workspace=2&lang=es") {
+		t.Fatalf("return_to = %q", rt)
+	}
+
+	// Open-redirect attempts fall back safely to /admin.
+	for _, bad := range []string{
+		"https://evil.example/phish",
+		"//evil.example/x",
+		"/a/..//evil.example/x",
+		`/\evil.example/x`,
+	} {
+		r := e.get("/auth/login?next="+url.QueryEscape(bad), opt{})
+		d, _ := url.Parse(r.header.Get("Location"))
+		if r.status != 303 || !strings.HasSuffix(d.Query().Get("return_to"), "/admin") {
+			t.Errorf("bad next %q → %d %q", bad, r.status, r.header.Get("Location"))
+		}
+	}
+
+	// Already signed-in admin goes straight to the validated local target.
+	if r := e.get("/auth/login?next=%2Fadmin%2Fportals", opt{cookie: e.adminCk}); r.status != 303 || r.header.Get("Location") != "/admin/portals" {
+		t.Fatalf("signed-in /auth/login = %d %q", r.status, r.header.Get("Location"))
+	}
+
+	// POST is not accepted; content host never serves the sign-in redirect.
+	if r := e.do("POST", "/auth/login", opt{}); r.status != 404 {
+		t.Fatalf("POST /auth/login = %d", r.status)
+	}
+	if r := e.get("/auth/login", opt{host: contentHost}); r.status == 303 {
+		t.Fatal("content host has an /auth/login handoff")
+	}
+
+	// Under PAGES_DEV_LOGIN=1, anonymous /auth/login forwards to /__dev/login.
+	t.Run("dev-login", func(t *testing.T) {
+		de := setup(t, func() {
+			t.Setenv("PAGES_DEV_LOGIN", "1")
+			t.Setenv("DEV_ADMIN_COOKIE", "dev-cookie-value")
+		})
+		if r := de.get("/auth/login?next=%2Fadmin%2Fadm%3Fx%3D1", opt{}); r.status != 303 || r.header.Get("Location") != "/__dev/login?next=%2Fadmin%2Fadm%3Fx%3D1" {
+			t.Fatalf("dev /auth/login = %d %q", r.status, r.header.Get("Location"))
+		}
+	})
 }
 
 func TestDevLoginGating(t *testing.T) {
