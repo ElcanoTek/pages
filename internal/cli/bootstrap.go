@@ -17,12 +17,15 @@ import (
 func init() {
 	Register(&Command{
 		Name:    "bootstrap",
-		Summary: "install or reconfigure this box (run by scripts/bootstrap.sh; safe to re-run)",
+		Summary: "install or reconfigure this box (run by install.sh; safe to re-run)",
 		Run:     runBootstrap,
 	})
 }
 
-const bootstrapUsage = `Usage: sudo bash scripts/bootstrap.sh     (builds pages, then runs: pages bootstrap)
+const bootstrapUsage = `Usage: sudo pages bootstrap
+
+On a new box install.sh downloads and verifies the latest signed release, then
+runs this with that binary. No source checkout, git, Go or Node is involved.
 
 Installs PostgreSQL, the service account, the release, the environment file,
 the systemd unit, the CLI, the login banner and (optionally) Caddy with
@@ -53,15 +56,6 @@ func runBootstrap(args []string) int {
 		return Fail("bootstrap", "%v", err)
 	}
 	s := settings()
-	src := os.Getenv("SRC_DIR")
-	if src == "" {
-		if wd, err := os.Getwd(); err == nil {
-			src = checkoutRoot(wd)
-		}
-	}
-	if src == "" {
-		src = s.SrcDir
-	}
 	// Prompts read the terminal even when stdin is a pipe (curl | bash).
 	var prompts io.Reader = os.Stdin
 	interactive := term.IsTerminal(os.Stdin)
@@ -72,7 +66,7 @@ func runBootstrap(args []string) int {
 		}
 	}
 	err = bootstrap.Run(context.Background(), bootstrap.Options{
-		Settings: s, SrcDir: src, Runner: Runner, Log: log, Prompts: prompts, Interactive: interactive, Self: self,
+		Settings: s, Runner: Runner, Log: log, Prompts: prompts, Interactive: interactive, Self: self,
 	})
 	if err != nil {
 		var f *bootstrap.Error

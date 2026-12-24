@@ -2,10 +2,11 @@
 // Copyright (c) 2026 ElcanoTek, Inc.
 
 // Package bootstrap is `pages bootstrap`, the interactive installer
-// scripts/bootstrap.sh hands off to once it has built the binary:
+// install.sh hands off to once it has downloaded and verified the signed
+// release binary:
 //
-//  1. installs PostgreSQL and the build tools (dnf)
-//  2. creates the service account and the source checkout
+//  1. installs PostgreSQL (dnf)
+//  2. creates the service account
 //  3. installs this binary as the first release (APP_DIR → release symlink)
 //  4. provisions PostgreSQL (initdb, loopback scram-sha-256, role+db pages),
 //     writes the environment file (AUTH_SIGNING_PUBKEY, the two hostnames,
@@ -55,12 +56,9 @@ import (
 // Options configures a bootstrap. Zero hooks take production defaults.
 type Options struct {
 	Settings install.Settings
-	// SrcDir is the checkout bootstrap runs from (copied to the installed
-	// checkout on first install).
-	SrcDir string
-	Runner runner.Runner
-	Log    *term.Printer
-	Getenv func(string) string
+	Runner   runner.Runner
+	Log      *term.Printer
+	Getenv   func(string) string
 	// Prompts reads answers (the TTY); Interactive says whether one exists.
 	Prompts     io.Reader
 	Interactive bool
@@ -153,20 +151,13 @@ func (r *run) cmd(ctx context.Context, name string, args ...string) error {
 
 func (r *run) all(ctx context.Context) error {
 	o, s, log := r.o, r.o.Settings, r.log
-	if _, err := os.Stat(filepath.Join(o.SrcDir, "go.mod")); err != nil {
-		return die("not an Elcano Pages checkout at %s", o.SrcDir)
-	}
 	log.Say(log.Bold() + "Elcano Pages — bootstrap" + log.Reset())
 	log.Say(log.Dim() + "Fedora / RHEL 9+  •  systemd  •  PostgreSQL  •  one Go binary, two hostnames" + log.Reset())
 	log.Say("")
 	log.Say("Safe to re-run: existing env is preserved; only missing values are prompted.")
 
 	log.Step("1/6  Installing PostgreSQL + system dependencies")
-	pkgs := []string{"git", "curl", "ca-certificates", "postgresql", "postgresql-server"}
-	if o.Getenv("PAGES_FROM_SOURCE") == "1" {
-		pkgs = []string{"git", "make", "golang", "postgresql", "postgresql-server"}
-	}
-	if err := r.cmd(ctx, "dnf", append([]string{"install", "-y"}, pkgs...)...); err != nil {
+	if err := r.cmd(ctx, "dnf", "install", "-y", "ca-certificates", "postgresql", "postgresql-server"); err != nil {
 		return die("dnf install failed — check the package repositories and network")
 	}
 	if err := s.Validate(); err != nil {
@@ -179,23 +170,10 @@ func (r *run) all(ctx context.Context) error {
 	}
 	log.OK(fmt.Sprintf("pages %s  •  %s", version.Version, pg))
 
-	log.Step(fmt.Sprintf("2/6  Preparing %s + '%s' user", s.AppDir, s.AppUser))
+	log.Step(fmt.Sprintf("2/6  Preparing the '%s' user", s.AppUser))
 	if r.cmd(ctx, "id", "-u", s.AppUser) != nil {
 		if err := r.cmd(ctx, "useradd", "--system", "--home-dir", s.AppDir, "--shell", "/usr/sbin/nologin", s.AppUser); err != nil {
 			return die("useradd %s failed", s.AppUser)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(s.SrcDir, ".git")); err != nil {
-		if _, err := os.Stat(filepath.Join(o.SrcDir, ".git")); err != nil {
-			return die("bootstrap must run from a git checkout (no .git at %s)", o.SrcDir)
-		}
-		if err := os.MkdirAll(s.SrcDir, 0o755); err != nil {
-			return err
-		}
-		// Root-owned whoever cloned it: the updater fetches, merges and
-		// builds this checkout as root.
-		if err := r.cmd(ctx, "cp", "-a", "--no-preserve=ownership", o.SrcDir+"/.", s.SrcDir+"/"); err != nil {
-			return die("could not copy the checkout to %s", s.SrcDir)
 		}
 	}
 
@@ -234,7 +212,7 @@ func (r *run) release(ctx context.Context) error {
 			// another account could have replaced is not run or kept; nor
 			// is `pages update` the remedy, since it is that same binary.
 			if _, err := install.TrustedFile(filepath.Join(target, install.BinaryName)); err != nil {
-				return die("the active release %s can be changed by an account other than root (%v), and root runs it — do not run it: remove the %s link (sudo rm %s) and re-run sudo bash scripts/bootstrap.sh from a root-owned checkout to install a fresh root-owned release", target, err, s.AppDir, s.AppDir)
+				return die("the active release %s can be changed by an account other than root (%v), and root runs it — do not run it: remove the %s link (sudo rm %s) and install a fresh signed release: %s", target, err, s.AppDir, s.AppDir, install.InstallCommand)
 			}
 			return nil
 		}
@@ -242,12 +220,8 @@ func (r *run) release(ctx context.Context) error {
 	if err := os.MkdirAll(s.ReleaseRoot(), 0o755); err != nil {
 		return err
 	}
-	sha, _ := runner.Output(ctx, o.Runner, runner.Cmd{Name: "git", Args: []string{"-C", s.SrcDir, "rev-parse", "--short", "HEAD"}})
-	if sha == "" {
-		sha = "unknown"
-	}
-	stamp := o.Now().UTC().Format("20060102T150405Z")
-	release := filepath.Join(s.ReleaseRoot(), fmt.Sprintf("%s-%s-%d", sha, stamp, os.Getpid()))
+	now := o.Now()
+	release := filepath.Join(s.ReleaseRoot(), install.ReleaseName(version.Version, now))
 	if err := os.Mkdir(release, 0o755); err != nil {
 		return err
 	}
@@ -264,7 +238,7 @@ func (r *run) release(ctx context.Context) error {
 				return err
 			}
 		} else {
-			previous := filepath.Join(s.ReleaseRoot(), fmt.Sprintf("legacy-%s-%d", stamp, os.Getpid()))
+			previous := filepath.Join(s.ReleaseRoot(), install.ReleaseName("legacy", now))
 			if err := os.Rename(s.AppDir, previous); err != nil {
 				return err
 			}
@@ -565,18 +539,14 @@ func (r *run) services(ctx context.Context) error {
 	if err := install.SymlinkAtomic(s.Binary(), s.CLITarget); err != nil {
 		return err
 	}
-	// Login banner: deploy/motd is the single source, installed
+	// Login banner: the embedded deploy/motd is the single source, installed
 	// unconditionally so the image's own /etc/motd does not survive.
 	// `pages update` keeps it in sync.
-	motd, err := os.ReadFile(filepath.Join(s.SrcDir, "deploy", "motd"))
+	motd, err := install.Motd()
 	if err != nil {
-		m, merr := install.Motd()
-		if merr != nil {
-			return merr
-		}
-		motd = []byte(m)
+		return err
 	}
-	if err := install.WriteFileAtomic(o.path("/etc/motd"), motd, 0o644); err != nil {
+	if err := install.WriteFileAtomic(o.path("/etc/motd"), []byte(motd), 0o644); err != nil {
 		return err
 	}
 	r.removeCockpit(ctx)
@@ -808,4 +778,4 @@ func isSymlink(p string) bool {
 }
 
 // ErrNotRoot is returned when bootstrap runs without root.
-var ErrNotRoot = errors.New("run as root: sudo bash scripts/bootstrap.sh")
+var ErrNotRoot = errors.New("run as root: sudo pages bootstrap")

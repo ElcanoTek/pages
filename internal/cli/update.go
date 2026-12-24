@@ -16,21 +16,20 @@ import (
 func init() {
 	Register(&Command{
 		Name:    "update",
-		Summary: "verify and activate a signed release (or --from-source); rolls back on failure",
-		Run:     func(args []string) int { return runUpdate("update", args, false) },
+		Summary: "verify and activate the latest signed release; rolls back on failure",
+		Run:     runUpdate,
 	})
 }
 
-const updateUsage = `Usage: pages update [--yes] [--wait] [--force] [--tag <vYYYY.MM.DD.N>] [--allow-downgrade] [--from-source]
+const updateUsage = `Usage: pages update [--yes] [--wait] [--force] [--tag <vYYYY.MM.DD.N>] [--allow-downgrade]
 
-By default, fetches release tags, downloads the latest (or --tag) published
-release from GitHub, verifies SHA256SUMS, release.json and pages-linux-<arch>
-against the Sigstore keyless OIDC signature using the cosign pinned in
-cosign.lock, checks out the release tag, and activates the verified binary
-without needing Go or Make on the box.
-
-With --from-source (or PAGES_FROM_SOURCE=1), fast-forwards the source checkout
-and compiles a release from it with make/go instead.
+Downloads the latest (or --tag) published release from the public GitHub
+repository over HTTPS, verifies SHA256SUMS, release.json and
+pages-linux-<arch> against the release workflow's Sigstore signature using the
+cosign pinned in this binary, and activates the verified binary. No source
+checkout, git, Go or GitHub credential is needed; GH_TOKEN or GITHUB_TOKEN, when
+set, authenticates the GitHub API request. A release older than the deployed one
+is refused without --allow-downgrade. Pages never builds on the box.
 
 Preflights the candidate, checks that no staged upload or database write is in
 progress, applies only pending migrations declared backward-compatible, then
@@ -42,12 +41,13 @@ to finish; PAGES_UPDATE_FORCE=1 (or --force) skips the active-write blocker;
 PAGES_SKIP_TEMPLATE_SYNC=1 skips template sync.
 `
 
-// runUpdate is `pages update` and (rebuild) `pages rebuild`.
-func runUpdate(verb string, args []string, rebuild bool) int {
+// runUpdate is `pages update`.
+func runUpdate(args []string) int {
+	const verb = "update"
 	yes := os.Getenv("PAGES_UPDATE_YES") == "1"
 	wait := os.Getenv("PAGES_UPDATE_WAIT") == "1"
 	force := os.Getenv("PAGES_UPDATE_FORCE") == "1"
-	fromSource := rebuild || os.Getenv("PAGES_FROM_SOURCE") == "1"
+	fromSource := os.Getenv("PAGES_FROM_SOURCE") == "1"
 	tag := os.Getenv("PAGES_RELEASE_TAG")
 	allowDowngrade := os.Getenv("PAGES_ALLOW_DOWNGRADE") == "1"
 	activate := ""
@@ -90,14 +90,16 @@ func runUpdate(verb string, args []string, rebuild bool) int {
 			return Fail(verb, "unknown argument %q (try --help)", a)
 		}
 	}
+	// Stage two still runs, to clean up after an older pages that built its
+	// candidate from a checkout; everything else stops here, before sudo.
+	if fromSource && activate == "" {
+		return Fail(verb, "%s", update.ErrSourceBuild)
+	}
 	if wait {
 		_ = os.Setenv("PAGES_UPDATE_WAIT", "1")
 	}
 	if force {
 		_ = os.Setenv("PAGES_UPDATE_FORCE", "1")
-	}
-	if fromSource {
-		_ = os.Setenv("PAGES_FROM_SOURCE", "1")
 	}
 	if tag != "" {
 		_ = os.Setenv("PAGES_RELEASE_TAG", tag)
@@ -109,22 +111,24 @@ func runUpdate(verb string, args []string, rebuild bool) int {
 		if yes {
 			_ = os.Setenv("PAGES_UPDATE_YES", "1")
 		}
-		if rebuild {
-			_ = os.Setenv("PAGES_UPDATE_NO_PULL", "1")
-			_ = os.Setenv("PAGES_UPDATE_YES", "1")
-		}
 		if elevate(verb, args) {
 			return 1
 		}
 	}
+	// Every child this process starts inherits its environment, and some run as
+	// the service account: take the GitHub token out of it.
+	token := update.GitHubToken()
+	_ = os.Unsetenv("GH_TOKEN")
+	_ = os.Unsetenv("GITHUB_TOKEN")
 	ctx, stop := signalContext()
 	defer stop()
 	o := update.Options{
 		Settings: settings(), Runner: Runner, Log: term.New(),
-		FromSource:     fromSource,
-		Tag:            tag,
-		AllowDowngrade: allowDowngrade,
-		NoPull:         rebuild || os.Getenv("PAGES_UPDATE_NO_PULL") == "1", Yes: yes || rebuild,
+		FromSource:       fromSource,
+		Tag:              tag,
+		AllowDowngrade:   allowDowngrade,
+		GitHubToken:      token,
+		Yes:              yes,
 		Wait:             wait,
 		Force:            force,
 		SkipTemplateSync: os.Getenv("PAGES_SKIP_TEMPLATE_SYNC") == "1",

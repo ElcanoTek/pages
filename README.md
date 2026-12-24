@@ -406,37 +406,32 @@ security@elcanotek.com, not a public issue.
 
 ### Install
 
-On a fresh **Fedora / RHEL 9+** box, one line installs git, make and a Go
-toolchain, clones main into `/opt/pages-src`, builds `pages` and runs the
-interactive bootstrap (prompts read the TTY, so piping the script into
-`sudo bash` is safe):
+On a fresh **Fedora / RHEL 9+** box, one line downloads the latest signed
+release, verifies its Sigstore signature, and runs the interactive bootstrap
+(prompts read the TTY, so piping the script into `sudo bash` is safe):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ElcanoTek/pages/main/install.sh | sudo bash
 ```
 
-That is the curl-able form of the manual `git clone` + `scripts/bootstrap.sh`
-below; both leave the same checkout the `pages update` command later pulls.
+The box gets one signed binary and nothing to build with: no source checkout, no
+git, no Go, no Node. The repository is public, so no GitHub credential is needed.
 
 ### Bootstrap
 
-`scripts/bootstrap.sh` exists only because the installer must run before the
-binary does: it makes sure a Go toolchain is present, builds `pages` from the
-checkout and hands over to `pages bootstrap`, the interactive installer for
+`install.sh` exists only because the installer must run before the binary does:
+it hands over to `pages bootstrap`, the interactive installer for
 **Fedora / RHEL 9+**. That installs PostgreSQL, creates the service user,
 installs the binary as the first release under `/opt/pages.releases` (with
 `/opt/pages` linking to it), provisions the database, generates secrets, runs
 migrations, mints the initial agent token, installs the systemd unit and the
 `pages` CLI (a link to the active binary), and sets up Caddy with automatic TLS
-for both hostnames. Safe to re-run.
+for both hostnames. Safe to re-run: `sudo pages bootstrap` reconfigures and keeps
+the active release.
 
 ```bash
-sudo git clone https://github.com/ElcanoTek/pages.git /opt/pages-src
-cd /opt/pages-src
-sudo bash scripts/bootstrap.sh
-
 pages status | logs | env | tls
-pages update            # fetch → build a release → migrate → switch → /readyz, or roll back
+pages update            # download → verify → migrate → switch → /readyz, or roll back
 pages token add <label> [scope] [slug…]
 pages refresh-schedule set <slug> --cron '0 15 * * 1-5' --owner <email>
 pages doctor --check    # box-level diagnostics, read-only

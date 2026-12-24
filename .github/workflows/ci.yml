@@ -161,7 +161,7 @@ jobs:
       - name: Syntax and shellcheck
         run: |
           shopt -s nullglob
-          files=(install.sh scripts/*.sh scripts/lib/*.sh .claude/hooks/*.sh)
+          files=(install.sh scripts/*.sh .claude/hooks/*.sh)
           for f in "${files[@]}"; do bash -n "$f"; done
           shellcheck -S warning "${files[@]}"
 

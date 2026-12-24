@@ -3,7 +3,7 @@
 This is the authoritative deployment guide. Everything here was written against
 the `pages` binary's operator verbs (`pages bootstrap`, `pages update`,
 `pages doctor`, `pages backup`, … — `internal/cli` and `internal/ops`),
-`install.sh`, `scripts/bootstrap.sh`, `deploy/pages.service` and
+`install.sh`, `deploy/pages.service` and
 `deploy/pages.caddy` as they exist in this repository.
 
 Pages is **one Go binary**. It embeds the front end, the migrations, the shipped
@@ -95,17 +95,18 @@ and derivatives** (Rocky, Alma). It uses `dnf`, `postgresql-setup --initdb`,
 to Debian or Ubuntu as written — see [§16 Known gaps](#16-known-gaps). The binary
 itself runs anywhere Linux and PostgreSQL do.
 
-**What bootstrap installs for you:** `git`, `ca-certificates`, `curl`,
-`postgresql`, `postgresql-server`, and optionally `caddy`. By default,
-`scripts/bootstrap.sh` and `pages update` download and verify the keyless
-Sigstore OIDC signed release binary (`vYYYY.MM.DD.N`) using the `cosign` digest
-pinned in `cosign.lock` — no Go or `make` toolchain is required on the box.
-Pass `--from-source` (`PAGES_FROM_SOURCE=1`) to `scripts/bootstrap.sh` if you
-want the box to install `golang` and `make` and compile from the source checkout
-instead (`go.mod` pins the exact Go toolchain and `GOTOOLCHAIN=auto` downloads
-that pin from `go.dev` when dnf's `golang` is older; if you later run
-`pages update --from-source` on a host bootstrapped in signed-release mode,
-install `golang` and `make` via `dnf` first).
+**What bootstrap installs for you:** `ca-certificates`, `postgresql`,
+`postgresql-server`, and optionally `caddy`. `install.sh` and `pages update`
+download and verify the keyless Sigstore OIDC signed release binary
+(`vYYYY.MM.DD.N`) with the `cosign` build pinned in `cosign.lock`.
+
+**The box is binary-only.** Production runs the signed binary CI built and
+nothing else: no source checkout, no git, no Go, no Node, and no way to build on
+the box. The systemd unit, Caddy site blocks, login banner, migrations and the
+cosign pin are all embedded in the binary. The repository is public, so releases
+download over HTTPS without a token or SSH key; `GH_TOKEN` or `GITHUB_TOKEN`,
+when set, only authenticates the GitHub API request that names the latest
+release (a higher rate limit).
 
 **What you must have before you start:**
 
@@ -113,9 +114,8 @@ install `golang` and `make` via `dnf` first).
 - systemd.
 - Ports 80 and 443 reachable from the internet, if you want automatic TLS.
 - Two registrable domains, DNS pointed at this host (§1).
-- A **git checkout** of Pages on the machine (`install.sh` makes one).
-  Bootstrap will not run from an unpacked tarball — it requires `.git` so
-  `pages update` works later.
+- Outbound HTTPS to `api.github.com`, `github.com` (and the asset host it
+  redirects to) and Sigstore's TUF repository.
 - **An Ed25519 SSO signing public key.** See below.
 
 ### The SSO public key is mandatory
@@ -240,30 +240,26 @@ actually exercises.
 curl -fsSL https://raw.githubusercontent.com/ElcanoTek/pages/main/install.sh | sudo bash
 ```
 
-`install.sh` installs `git`, `ca-certificates` and `curl` (plus `make` and
-`golang` only when `PAGES_FROM_SOURCE=1`) with dnf, clones `main` into
-`/opt/pages-src` (`PAGES_SRC_DIR`), and runs that checkout's
-`scripts/bootstrap.sh`. It refuses to run if the directory already exists — use
-`pages update` there, or re-run its `scripts/bootstrap.sh` to reconfigure. The
-manual equivalent:
+`install.sh` finds the latest published release, downloads it with its
+signatures into a private temporary directory, and verifies, in order: the
+pinned `cosign` build's SHA-256; the Sigstore signature on `SHA256SUMS` (it must
+come from this repository's release workflow on `main`); the binary and
+`release.json` against the signed sums; that `release.json` names the requested
+tag; and the binary's own signature. Only then does it run that binary's
+`pages bootstrap`. There is no unverified fallback. To read the script first, or
+to pin a release:
 
 ```bash
-sudo dnf install -y git curl ca-certificates
-sudo git clone https://github.com/ElcanoTek/pages.git /opt/pages-src
-cd /opt/pages-src
-sudo bash scripts/bootstrap.sh
+curl -fsSLO https://raw.githubusercontent.com/ElcanoTek/pages/main/install.sh
+sudo bash install.sh --tag vYYYY.MM.DD.N
 ```
 
-`scripts/bootstrap.sh` is a short bridge: by default it downloads and verifies
-the latest signed `pages` release binary with the `cosign` pinned in
-`cosign.lock` (or, with `--from-source`, makes sure a Go toolchain is present
-and builds `pages` from the checkout into a temporary directory), and runs
-`pages bootstrap`, which does the work in six steps — packages; the service
-account and the installed checkout; the first release; database, environment
-file, migrations and the initial token; the systemd unit, CLI, login banner,
-SSH and hostname hardening, then start and wait for `/readyz`; and Caddy. Safe
-to re-run: existing secrets, the database role password, data and an active
-release are preserved (`pages update` is what changes code).
+`pages bootstrap` does the work in six steps — packages; the service account;
+the first release; database, environment file, migrations and the initial token;
+the systemd unit, CLI, login banner, SSH and hostname hardening, then start and
+wait for `/readyz`; and Caddy. To reconfigure an installed box, run
+`sudo pages bootstrap`: existing secrets, the database role password, data and
+the active release are preserved (`pages update` is what changes code).
 
 It prompts for:
 
@@ -287,7 +283,7 @@ sudo env \
   PAGES_BOOTSTRAP_SETUP_CADDY=Y \
   PAGES_BOOTSTRAP_USE_LETSENCRYPT=Y \
   PAGES_BOOTSTRAP_LE_EMAIL='ops@example.com' \
-  bash scripts/bootstrap.sh
+  bash install.sh
 ```
 
 In non-interactive mode a prompt with no default and no environment value is a
@@ -297,18 +293,17 @@ fatal error, which is what you want in automation.
 
 | Path | What |
 | --- | --- |
-| `/opt/pages-src` | The git checkout, root-owned. `pages update` fetches and verifies signed releases here as root (or builds with `--from-source`), and refuses to while anything in it (or above it) is writable by the service account |
-| `/opt/pages.releases/<sha>-<UTC>-<pid>/` | One release: the `pages` binary (root-owned, `0755`: the service account runs it but cannot replace it, since root runs it too through the CLI link), plus `assets` (and `.env`, when present) links to the shared paths |
+| `/opt/pages.releases/<tag>-<UTC>-<pid>/` | One release: the `pages` binary (root-owned, `0755`: the service account runs it but cannot replace it, since root runs it too through the CLI link), plus `assets` (and `.env`, when present) links to the shared paths |
 | `/opt/pages` | Symlink to the active release; the service runs `/opt/pages/pages serve` |
 | `/opt/pages.releases/previous` | Link to the last successful predecessor (after the first update) |
 | `/opt/pages.assets` | Writable asset directory shared by every release, reached as `/opt/pages/assets` (the only `ReadWritePaths`) |
 | `/opt/pages.env` | Optional local `.env` shared by every release |
 | `/etc/default/pages` | Environment file, mode `0640`, `root:pages` |
 | `/etc/default/pages-install` | Non-secret installation defaults shared by bootstrap, updater and CLI |
-| `/etc/systemd/system/pages.service` | Rendered from `deploy/pages.service` |
+| `/etc/systemd/system/pages.service` | Rendered from the embedded `deploy/pages.service` |
 | `/usr/local/bin/pages` | Symlink to `/opt/pages/pages`: the CLI is always the active release's binary |
-| `/etc/caddy/conf.d/pages.caddy` | Rendered from `deploy/pages.caddy`, hostnames substituted |
-| `/etc/motd` | The login banner, from `deploy/motd` |
+| `/etc/caddy/conf.d/pages.caddy` | Rendered from the embedded `deploy/pages.caddy`, hostnames substituted |
+| `/etc/motd` | The login banner, from the embedded `deploy/motd` |
 | user `pages` | System user, `nologin`, home `/opt/pages` |
 
 A box installed by an older bootstrap with a plain `/opt/pages` directory is
@@ -320,7 +315,7 @@ the env file thereafter). The generated Caddy configuration proxies both
 hostnames to that port. The systemd unit uses the resolved application directory,
 account and environment file; the CLI uses the same saved values.
 
-For a custom installation, set `PAGES_APP_DIR`, `PAGES_APP_USER`, `PAGES_SRC_DIR`
+For a custom installation, set `PAGES_APP_DIR`, `PAGES_APP_USER`
 and `PAGES_PORT` when bootstrapping. Legacy `APP_DIR`/`APP_USER` overrides remain
 accepted. `PAGES_ENV_FILE`, `PAGES_CLI_TARGET` and `PAGES_INSTALL_CONFIG` may also
 override the corresponding paths above. Paths must be absolute and contain
@@ -329,7 +324,7 @@ installing application files.
 
 The generated installation file contains only defaults, so explicit overrides
 take precedence on a rerun; legacy `APP_DIR`/`APP_USER` override their `PAGES_*`
-equivalents. Without overrides, bootstrap, `pages update`, `pages rebuild`, token
+equivalents. Without overrides, bootstrap, `pages update`, token
 and template commands all reuse the saved installation. `PORT` in the service
 environment supplies update readiness checks unless `PAGES_PORT` was explicitly
 set. Rerun bootstrap when changing the port so the Caddy configuration is
@@ -690,8 +685,7 @@ re-invokes itself through `sudo`, keeping the installation settings.
 | `pages start` / `stop` / `restart` / `status` | `systemctl` on `pages.service` |
 | `pages logs` | `journalctl -fu pages.service` (follow) |
 | `pages logs <journalctl args…>` | Passes arguments through, e.g. `pages logs -n 200 --since '1 hour ago'` |
-| `pages update` | Fetch, fast-forward, build a release, preflight, migrate, switch, require `/readyz`, roll back on failure. §10 |
-| `pages rebuild` | The same for the current checkout **without fetching**. §11 |
+| `pages update` | Download and verify the latest signed release, preflight, migrate, switch, require `/readyz`, roll back on failure. §10 |
 | `pages doctor` | Diagnose the box; `--check` is read-only and exits 1 on a failure. §13 |
 | `pages migrate` | Apply pending migrations. §8 |
 | `pages env` | Print `/etc/default/pages` with secrets redacted. §12 |
@@ -819,11 +813,10 @@ PAGES_UPDATE_YES=1 pages update
 
 `pages update` serializes updates to one installation with a file lock
 (`/opt/pages.update.lock`, which `pages backup` takes shared), resolves the
-latest signed release tag (`vYYYY.MM.DD.N`, or `--tag`), verifies its keyless
-Sigstore OIDC bundle and `SHA256SUMS` with the pinned `cosign` in `cosign.lock`,
-and stages a complete candidate release under `/opt/pages.releases` (or, with
-`--from-source` / `PAGES_FROM_SOURCE=1`, fast-forwards the source checkout and
-runs `make build` into the release directory). It then
+latest published release from GitHub (`vYYYY.MM.DD.N`, or `--tag`), verifies its keyless
+Sigstore OIDC bundle, `SHA256SUMS` and `release.json` with the pinned `cosign` in `cosign.lock`,
+and stages a complete candidate release under `/opt/pages.releases`. A tag older than
+the deployed release is refused without `--allow-downgrade`. It then
 hands over to the **candidate** binary, so the code that preflights, migrates,
 renders the systemd unit and judges readiness is always the code being
 installed. Before the active service is touched, the candidate runs, as the
@@ -857,23 +850,37 @@ assets/environment and database, not only the active release link. Paths follow
 the configured application directory for non-default installs.
 
 A box still running the Node release's shell updater reaches the new
-`scripts/update.sh` after its own fetch; that bridge builds the binary from the
-freshly pulled checkout and hands over to `pages update`, which performs the
+`scripts/update.sh` after its own fetch; that bridge downloads and verifies the
+signed release and hands over to its `pages update`, which performs the
 conversion above.
+
+**Boxes installed before releases were binary-only** need nothing special: their
+`pages update` still uses `/opt/pages-src` one last time to fetch this release,
+and no later update reads it. `sudo pages doctor` then lists what is left over
+with the command that removes it (it never removes anything itself):
+
+```bash
+sudo rm -rf /opt/pages-src        # or wherever PAGES_SRC_DIR pointed
+sudo rm -rf /usr/local/go         # only if an old bootstrap unpacked Go there
+sudo dnf remove golang nodejs     # whichever doctor names
+```
+
+`--from-source`, `PAGES_FROM_SOURCE=1` and `pages rebuild` now stop with an
+error: Pages never builds on the box. To run a change, merge it and install the
+release CI signs.
 
 There is a brief stop/start outage at activation. Template sync happens only
 after readiness and remains nonfatal (`PAGES_SKIP_TEMPLATE_SYNC=1` skips it).
 After a successful update the login banner `/etc/motd` is re-installed from the
-source checkout's `deploy/motd` when it differs; bootstrap installs it on every
+release's embedded `deploy/motd` when it differs; bootstrap installs it on every
 run, replacing whatever the image shipped.
 Rerunning bootstrap on this release layout refreshes instance configuration,
 service/CLI and Caddy settings while preserving the active code release; use
-`pages update` or `pages rebuild` to change code. If the active release's
+`pages update` to change code. If the active release's
 binary (or a directory above it) is not root's alone, bootstrap stops instead:
 root runs that binary, including as `pages update`, so do not run it. Remove
-the application link (`sudo rm /opt/pages`) and re-run
-`sudo bash scripts/bootstrap.sh` from the root-owned checkout, which installs
-a fresh root-owned release built from that checkout.
+the application link (`sudo rm /opt/pages`) and re-run the `install.sh` one-liner
+(§4), which verifies and installs a fresh root-owned release.
 
 ## 11. Rollback
 
@@ -909,9 +916,13 @@ release's bounded database readiness probe (`pages ready-check`). If installatio
 restore the corresponding service/CLI files from the `.recovery.*` directory
 reported by the updater before starting, and run `systemctl daemon-reload`.
 
-`pages rebuild` still builds the current source checkout without fetching. It
-uses the same preflight, compatibility checks, retained releases and rollback
-behavior; it is not a database downgrade command.
+`pages update --tag vYYYY.MM.DD.N --allow-downgrade` installs an older signed
+release with the same preflight, compatibility checks and rollback; it is not a
+database downgrade command. Two limits: GitHub keeps the newest 20 releases, and
+a release from before binary-only installs still demands a checkout at
+`/opt/pages-src` when it activates itself, so it refuses (leaving the installed
+service untouched) on a box without one. Go back to such a release with the
+retained predecessor, as above.
 
 ---
 
@@ -971,11 +982,12 @@ walks every prerequisite — the binary and CLI link, the environment file's
 presence, mode and required keys, the two-domain split, PostgreSQL, the service
 (active, enabled, running the current release), `/readyz`, Caddy and verified
 TLS for both hostnames, free disk, the OS support window, pending updates and
-reboots, and the source checkout — and exits 1 on a failure (`--strict`: on a
+reboots, the installed release against the latest published one, and that no
+source checkout, Node or Go is left on the box — and exits 1 on a failure (`--strict`: on a
 warning too). It runs as the service user and changes nothing. Plain
 `sudo pages doctor` also makes the safe repairs: environment-file ownership and
-mode, starting a stopped service, restarting a stale release. It never pulls,
-upgrades, migrates or rebuilds; that stays `pages update`.
+mode, starting a stopped service, restarting a stale release. It never downloads,
+upgrades, migrates or removes anything; updating stays `pages update`.
 
 Confirm the host split is actually wired — this is the check that catches a
 proxy dropping the `Host` header:
@@ -1118,9 +1130,9 @@ role for a non-default installation.
 Do not install `application/pages` from the backup unless `check-integrity`
 reported `"probed_with"`: only then is it byte-identical to a trusted installed
 release, and that release directory (root-owned, under `/opt/pages.releases`)
-is the one to activate. Otherwise reinstall the release from source — check out
-the revision `manifest.json` records in `pages_version` in `/opt/pages-src` and
-run `pages rebuild` — or recover with the current release as for a Node-era
+is the one to activate. Otherwise reinstall the signed release `manifest.json`
+records in `pages_version` with `pages update --tag` (§11 has its limits), or
+recover with the current release as for a Node-era
 backup below. Stop Pages before switching the
 active release, assets and environment together. Restore `assets/` into the
 configured shared assets directory, link the staged release to it, restore the
@@ -1236,11 +1248,12 @@ correct password resets the counter. Also check whether the page's password was
 rotated (that voids existing sessions) or cleared (which makes it staff-only and
 403s real clients — an admin-only action, and audited).
 
-### `pages update` dies with "fast-forward failed — resolve the source checkout first"
+### `pages update` could not determine the latest release
 
-Something committed to `/opt/pages-src`. Inspect with `git -C /opt/pages-src
-status` and `log`. Never patch production in place; that checkout must stay a
-clean mirror of the branch.
+It asks `api.github.com`, which allows 60 anonymous requests an hour per address.
+Retry later, set `GH_TOKEN` to any GitHub token, or name the release, which skips
+that request: `pages update --tag vYYYY.MM.DD.N`. An HTTP 401 means the
+`GH_TOKEN`/`GITHUB_TOKEN` in the environment is invalid; unset it.
 
 ### Migration fails naming a page under `portal/`
 

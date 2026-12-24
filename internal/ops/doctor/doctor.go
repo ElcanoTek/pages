@@ -6,7 +6,7 @@
 // also makes the safe repairs (environment file ownership/mode, starting a
 // stopped service, restarting a stale release). --check reports without
 // touching anything (the CLI runs it as the service user, not root). What it
-// never does: git pull or fetch, dnf upgrade, migrations or rebuilds — doctor
+// never does: download a release, dnf upgrade or migrations — doctor
 // makes the box readable; `pages update` lands the code.
 //
 // Doctor never sources or executes a file it inspects: the environment file
@@ -29,6 +29,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/ElcanoTek/pages/internal/ops/runner"
 	"github.com/ElcanoTek/pages/internal/ops/sshd"
 	"github.com/ElcanoTek/pages/internal/ops/term"
+	"github.com/ElcanoTek/pages/internal/ops/update"
 	"github.com/ElcanoTek/pages/internal/version"
 )
 
@@ -56,7 +58,16 @@ type Options struct {
 	Runner   runner.Runner
 	Log      *term.Printer
 
-	Check, NoRestart, DryRun, Strict, FromSource bool
+	Check, NoRestart, DryRun, Strict bool
+
+	// Version is the installed release (default: this binary's).
+	Version string
+	// SourceDirs are the places older installers put a source checkout, and
+	// GoRoot where they unpacked a Go toolchain. None of it belongs here now.
+	SourceDirs []string
+	GoRoot     string
+	// LatestRelease is the newest published release.
+	LatestRelease func(ctx context.Context) (update.Tag, error)
 
 	// CaddySnippet and Caddyfile locate the proxy configuration.
 	CaddySnippet, Caddyfile string
@@ -97,6 +108,18 @@ func (o *Options) defaults() {
 	}
 	if o.Log == nil {
 		o.Log = term.New()
+	}
+	if o.Version == "" {
+		o.Version = version.Version
+	}
+	if o.SourceDirs == nil {
+		o.SourceDirs = []string{"/opt/pages-src", "/root/pages-src"}
+	}
+	if o.GoRoot == "" {
+		o.GoRoot = "/usr/local/go"
+	}
+	if o.LatestRelease == nil {
+		o.LatestRelease = latestRelease
 	}
 	if o.CaddySnippet == "" {
 		o.CaddySnippet = CaddySnippet
@@ -181,11 +204,11 @@ are never printed), the DASHBOARD_HOST/CONTENT_HOST eTLD+1 split, PostgreSQL,
 the systemd service (active, enabled, running the current release), /readyz,
 Caddy + chain and hostname verified TLS for BOTH hostnames, free disk, the OS
 support window, pending dnf updates, a pending reboot, Fedora vs latest
-stable, and the source checkout (clean, on main, compared against origin via
-ls-remote — no fetch, the checkout is never mutated).
+stable, the installed release against the latest published one, and that the box
+is binary-only: no source checkout, node or go left on it.
 Repairs are limited to: env file ownership/mode, starting a stopped service,
-restarting a stale release. Doctor never pulls, fetches, upgrades or
-rebuilds — that stays ` + "`pages update`" + `.
+restarting a stale release. Doctor never downloads, upgrades or removes
+anything — updating stays ` + "`pages update`" + `.
 `
 
 // Run diagnoses the box and returns the exit code (0 healthy or repaired,
@@ -195,9 +218,9 @@ func Run(ctx context.Context, o Options) int {
 	s := o.Settings
 	log := o.Log
 	if o.DryRun {
-		log.Step(fmt.Sprintf("pages doctor --dry-run (app=%s, src=%s, service=%s)", s.AppDir, s.SrcDir, install.Service))
+		log.Step(fmt.Sprintf("pages doctor --dry-run (app=%s, service=%s)", s.AppDir, install.Service))
 		for _, line := range []string{
-			"Runtime: " + s.Binary() + " present and executable; " + s.CLITarget + " links to it; git present for pages update",
+			"Runtime: " + s.Binary() + " present and executable; " + s.CLITarget + " links to it",
 			"Configuration: " + s.EnvFile + " exists, mode 0640 root:" + s.AppUser + ", with AUTH_SIGNING_PUBKEY (base64 32-byte), PAGE_COOKIE_SECRET, RAW_TOKEN_SECRET, API_TOKEN_PEPPER, DATABASE_URL, DASHBOARD_HOST and CONTENT_HOST set; content host on a DIFFERENT registrable domain (eTLD+1) than the dashboard host",
 			"Database: postgresql.service active; psql probes DATABASE_URL as " + s.AppUser,
 			"Service: " + install.Service + " active + enabled; the running release matches " + s.AppDir + " (stale releases restart, unless --no-restart); filesystem repairs happen before any unit start",
@@ -205,14 +228,15 @@ func Run(ctx context.Context, o Options) int {
 			"Caddy/TLS: caddy active, configuration valid, global block serves h1 h2 only (no HTTP/3), certificates for BOTH hostnames chain + hostname verified and more than 14 days from expiry",
 			"Disk: at least 1 GiB free on " + s.AppDir,
 			"Host: OS support window, pending dnf updates, reboot-needed kernel check, Fedora vs latest stable; as root, sshd -T must not accept passwords",
-			"Source: checkout clean, on main, compared with origin via git ls-remote (read-only — no fetch)",
+			"Release: installed release compared with the latest published on GitHub (read-only — nothing is downloaded)",
+			"Binary-only: no source checkout at " + strings.Join(o.SourceDirs, " or ") + ", no node, no go",
 		} {
 			log.Info("[dry-run] " + line)
 		}
 		return 0
 	}
-	if !exists(s.EnvFile) && !exists(filepath.Join(s.SrcDir, ".git")) && !lexists(s.AppDir) {
-		log.Error(fmt.Sprintf("no Pages install at %s and no checkout at %s (run scripts/bootstrap.sh first)", s.AppDir, s.SrcDir))
+	if !exists(s.EnvFile) && !lexists(s.AppDir) {
+		log.Error(fmt.Sprintf("no Pages install at %s — install it: %s", s.AppDir, install.InstallCommand))
 		return 1
 	}
 	r := &report{log: log}
@@ -225,7 +249,8 @@ func Run(ctx context.Context, o Options) int {
 	d.caddy(ctx)
 	d.disk()
 	d.host(ctx)
-	d.source(ctx)
+	d.release(ctx)
+	d.binaryOnly()
 
 	log.Say("")
 	problems := r.fails
@@ -265,31 +290,13 @@ func (d *run) runtime() {
 			if resolved, err := filepath.EvalSymlinks(bin); err == nil && cli == resolved {
 				r.pass(s.CLITarget + " is the active release binary")
 			} else {
-				r.advise(s.CLITarget + " is not the active release binary — rerun scripts/bootstrap.sh or sudo pages update")
+				r.advise(s.CLITarget + " is not the active release binary — run sudo pages update")
 			}
 		} else {
-			r.advise(s.CLITarget + " missing — rerun scripts/bootstrap.sh")
+			r.advise(s.CLITarget + " missing — run: sudo " + bin + " bootstrap")
 		}
 	} else {
-		r.fail("no executable " + bin + " — the active release is not a Go release; run sudo pages update")
-	}
-	switch {
-	case o.FromSource || os.Getenv("PAGES_FROM_SOURCE") == "1":
-		var missing []string
-		for _, tool := range []string{"go", "make", "git"} {
-			if !runner.Have(o.Runner, tool) {
-				missing = append(missing, tool)
-			}
-		}
-		if len(missing) == 0 {
-			r.pass("go, make and git present (pages update --from-source builds from the checkout)")
-		} else {
-			r.advise(strings.Join(missing, ", ") + " missing — pages update --from-source cannot build; rerun scripts/bootstrap.sh")
-		}
-	case runner.Have(o.Runner, "git"):
-		r.pass("git present (pages update installs verified signed release binaries)")
-	default:
-		r.advise("git missing — pages update cannot fetch release tags; rerun scripts/bootstrap.sh")
+		r.fail("no executable " + bin + " — install a signed release: " + install.InstallCommand)
 	}
 }
 
@@ -299,7 +306,7 @@ func (d *run) configuration() {
 	d.envReadable = true
 	switch {
 	case !exists(s.EnvFile):
-		r.fail(s.EnvFile + " missing — run scripts/bootstrap.sh")
+		r.fail(s.EnvFile + " missing — run sudo pages bootstrap")
 		return
 	case !o.Readable(s.EnvFile):
 		if o.EUID == 0 {
@@ -629,7 +636,7 @@ func (d *run) disk() {
 	o, s, r := d.o, d.o.Settings, d.r
 	o.Log.Step("Disk")
 	if st, err := os.Stat(s.AppDir); err != nil || !st.IsDir() {
-		r.fail("application directory missing: " + s.AppDir + " — restore the install or rerun scripts/bootstrap.sh")
+		r.fail("application directory missing: " + s.AppDir + " — restore the install, or reinstall: " + install.InstallCommand)
 		return
 	}
 	free, err := o.FreeKiB(s.AppDir)
@@ -727,81 +734,72 @@ func (d *run) host(ctx context.Context) {
 	}
 }
 
-func (d *run) source(ctx context.Context) {
-	o, s, r := d.o, d.o.Settings, d.r
-	o.Log.Step("Source checkout")
-	if !runner.Have(o.Runner, "git") {
-		r.advise("git missing — cannot inspect the source checkout")
-		return
+// release compares the installed release with the latest published one. A
+// failed or blocked probe reads as unknown; `pages update` is what verifies.
+func (d *run) release(ctx context.Context) {
+	o, r := d.o, d.r
+	o.Log.Step("Release")
+	current, stamped := update.ParseVersion(o.Version)
+	if _, err := update.ParseTag(o.Version); err != nil {
+		r.advise("pages " + o.Version + " is not a signed release build — install one: sudo pages update")
 	}
-	if st, err := os.Stat(filepath.Join(s.SrcDir, ".git")); err != nil || !st.IsDir() {
-		r.advise("no git checkout at " + s.SrcDir + " — 'pages update' will not work on this box")
-		return
-	}
-	// safe.directory because the checkout is root-owned while the read-only
-	// run is the service user; core.fsmonitor=false keeps a tampered
-	// checkout's config from running a command as this user.
-	git := func(ctx context.Context, args ...string) (string, error) {
-		base := []string{"-c", "safe.directory=" + s.SrcDir, "-c", "core.fsmonitor=false", "-C", s.SrcDir}
-		res, err := o.Runner.Run(ctx, runner.Cmd{Name: "git", Args: append(base, args...), Env: append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")})
-		return res.Stdout, err
-	}
-	branch, err := git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
-	branch = strings.TrimSpace(branch)
-	if err != nil || branch == "" {
-		branch = "?"
-	}
-	switch branch {
-	case "main":
-		r.pass("checkout on main")
-	case "HEAD":
-		if tag, terr := git(ctx, "describe", "--tags", "--exact-match", "HEAD"); terr == nil && releaseTagRE.MatchString(strings.TrimSpace(tag)) {
-			r.pass("checkout at release tag " + strings.TrimSpace(tag))
-		} else {
-			r.advise("checkout is on '" + branch + "', not main — 'pages update' follows the checked-out branch")
-		}
-	default:
-		r.advise("checkout is on '" + branch + "', not main — 'pages update' follows the checked-out branch")
-	}
-	switch dirty, err := git(ctx, "status", "--porcelain"); {
+	latest, err := o.LatestRelease(ctx)
+	switch {
 	case err != nil:
-		// A failed status is not a clean checkout — update cannot use it.
-		r.advise("could not read checkout status (git error) — inspect: git -C " + s.SrcDir + " status")
-	case strings.TrimSpace(dirty) == "":
-		r.pass("checkout clean")
+		r.advise("could not read the latest release from GitHub — update availability unknown (" + err.Error() + ")")
+	case !stamped:
+		r.advise("latest published release is " + latest.String())
+	case current.Compare(latest) < 0:
+		r.advise(fmt.Sprintf("release %s is available (installed: %s) — run: sudo pages update", latest, current))
 	default:
-		r.advise("checkout has local changes — resolve them before pages update")
+		r.pass("no newer release published (latest: " + latest.String() + ")")
 	}
-	// Freshness WITHOUT mutating the checkout: fetch writes objects, refs and
-	// FETCH_HEAD, which even a diagnostic must not do. ls-remote reads the
-	// remote tip only; a failed or blocked probe reads as unknown.
-	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	out, err := git(lctx, "ls-remote", "origin", "main")
-	cancel()
-	remote := ""
-	if err == nil {
-		for _, line := range strings.Split(out, "\n") {
-			if f := strings.Fields(line); len(f) == 2 && f[1] == "refs/heads/main" {
-				remote = f[0]
-				break
-			}
+}
+
+// binaryOnly checks that the box holds the signed binary and nothing to build
+// one with: no source checkout, no Node, no Go. It only reports; the operator
+// removes what is left over.
+func (d *run) binaryOnly() {
+	o, r := d.o, d.r
+	o.Log.Step("Binary-only install")
+	clean := true
+	leftover := func(what, remedy string) {
+		clean = false
+		r.advise(what + " — Pages installs signed release binaries and never uses it; remove it: " + remedy)
+	}
+	var hidden []string
+	for _, dir := range o.SourceDirs {
+		switch _, err := os.Lstat(dir); {
+		case err == nil:
+			leftover("leftover source checkout at "+dir, "sudo rm -rf "+dir)
+		case !errors.Is(err, os.ErrNotExist):
+			// The read-only run is the service user, which cannot look
+			// under /root; say so rather than vouch for it.
+			hidden = append(hidden, dir)
 		}
 	}
-	if remote == "" {
-		r.advise("could not reach origin — remote freshness unknown (network, auth, or timeout)")
+	// A git checkout only: this path comes from a file, not from this code.
+	if dir := o.Settings.LegacySrcDir; dir != "" && !slices.Contains(o.SourceDirs, dir) && lexists(filepath.Join(dir, ".git")) {
+		leftover("leftover source checkout at "+dir, "sudo rm -rf "+dir)
+	}
+	// The toolchain older installers unpacked, normally not on PATH.
+	goRoot := lexists(filepath.Join(o.GoRoot, "bin", "go"))
+	if goRoot {
+		leftover("Go toolchain at "+o.GoRoot, "sudo rm -rf "+o.GoRoot)
+	}
+	for _, t := range []struct{ tool, pkg string }{{"go", "golang"}, {"node", "nodejs"}} {
+		if p, err := o.Runner.LookPath(t.tool); err == nil && (!goRoot || !strings.HasPrefix(p, o.GoRoot+"/")) {
+			leftover(t.tool+" installed at "+p, "sudo dnf remove "+t.pkg)
+		}
+	}
+	if !clean {
 		return
 	}
-	head, _ := git(ctx, "rev-parse", "HEAD")
-	if head = strings.TrimSpace(head); head != "" && head == remote {
-		r.pass("checkout current with origin/main")
-		return
+	msg := "binary-only install: no source checkout, node or go on this box"
+	if len(hidden) > 0 {
+		msg += " (" + strings.Join(hidden, ", ") + " not visible to " + o.Username + "; sudo pages doctor checks it)"
 	}
-	behind, err := git(ctx, "rev-list", "--count", "HEAD.."+remote)
-	if n, perr := strconv.Atoi(strings.TrimSpace(behind)); err == nil && perr == nil && n > 0 {
-		r.advise(fmt.Sprintf("checkout is %d commit(s) behind origin/main — run: sudo pages update", n))
-	} else {
-		r.advise("checkout differs from origin/main — run: sudo pages update")
-	}
+	r.pass(msg)
 }
 
 // newestVersion is `sort -V | tail -n1`.
@@ -814,8 +812,7 @@ func newestVersion(vs []string) string {
 }
 
 var (
-	numRun       = regexp.MustCompile(`\d+|\D+`)
-	releaseTagRE = regexp.MustCompile(`^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]*$`)
+	numRun = regexp.MustCompile(`\d+|\D+`)
 )
 
 func versionLess(a, b string) bool {
@@ -915,6 +912,12 @@ func certificate(ctx context.Context, host string) (time.Time, error) {
 		return time.Time{}, errors.New("no certificate")
 	}
 	return certs[0].NotAfter, nil
+}
+
+func latestRelease(ctx context.Context) (update.Tag, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return update.NewDownloader(update.GitHubToken()).LatestTag(ctx, "")
 }
 
 func fedoraLatest(ctx context.Context) (int, error) {
