@@ -38,7 +38,7 @@ func printEnv(w io.Writer, file string) int {
 	b, err := os.ReadFile(file)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		fmt.Fprintf(os.Stderr, "%s missing — run scripts/bootstrap.sh\n", file)
+		fmt.Fprintf(os.Stderr, "%s missing — run sudo pages bootstrap\n", file)
 		return 1
 	case errors.Is(err, os.ErrPermission) && Geteuid() != 0:
 		if elevate("env", nil) {

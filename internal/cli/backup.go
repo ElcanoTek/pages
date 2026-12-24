@@ -40,9 +40,9 @@ HMAC secrets, install.env, local.env) with their original ownership and
 modes, then restart. Never install application/pages from the backup itself
 (root runs the CLI binary): if check-integrity reported "probed_with", that
 root-owned installed release is identical to the captured one, so activate
-it; otherwise rebuild the revision the manifest records (pages_version) from
-the source checkout, or keep this release and migrate as for a Node-era
-backup below.
+it; otherwise install the signed release the manifest records (pages_version)
+with pages update --tag, if GitHub still publishes it, or keep this release and
+migrate as for a Node-era backup below.
 
 Node-era backups (taken by the Node release; manifest.json records
 node_version and application/ holds server.js and package-lock.json, no

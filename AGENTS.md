@@ -194,6 +194,11 @@ database proves little. Run `make test-db` first (or point
   A `//nolint` needs a specific linter and an explanation.
 - **Never edit an applied migration.** Add a new numbered file in `migrations/`
   and classify it in `migrations/compatibility.json`.
+- **Production boxes are binary-only.** `install.sh`, `pages bootstrap`, `pages
+  update` and `pages doctor` install and check the signed release binary; they
+  must never need a source checkout, git, Go, Node or a GitHub credential. Files
+  the installer writes come from `embed.go`. A cosign bump changes `cosign.lock`
+  and the copy in `install.sh` together (a test compares them).
 - **`public/assets/flag/` is vendored from Flag.** Do not hand-edit it; see
   "Vendored Flag" below.
 - **Use invented names in tests, docs and examples** — "Northwind", "Contoso",
@@ -211,7 +216,8 @@ verb). `internal/server` is the two-host split and route wiring.
 `internal/versions` is the version state machine and the centre of the system
 — REST (`internal/api`), MCP (`internal/mcp` over `internal/mcpproto`) and the
 admin UI (`internal/adminapi`) all route through it. `embed.go` embeds
-`public/`, `migrations/`, `templates/` and `docs/` into the binary.
+`public/`, `migrations/`, `templates/`, `docs/`, `deploy/` and `cosign.lock` into
+the binary.
 [`docs/SECURITY.md`](docs/SECURITY.md) explains the security model and is
 required reading before touching anything under `internal/csp`,
 `internal/rawtoken`, `internal/pagecookie`, `internal/tokens` or

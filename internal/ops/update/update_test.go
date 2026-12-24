@@ -75,8 +75,8 @@ func read(t *testing.T, name string) string {
 // marker names the release behind APP_DIR: the Go candidate's binary, or
 // the original (legacy Node) install's release-marker file.
 func marker(app string) string {
-	if b, err := os.ReadFile(filepath.Join(app, "pages")); err == nil {
-		return string(b)
+	if _, err := os.Stat(filepath.Join(app, "pages")); err == nil {
+		return "candidate"
 	}
 	b, _ := os.ReadFile(filepath.Join(app, "release-marker"))
 	return string(b)
@@ -86,35 +86,6 @@ func run(t *testing.T, failure string) *fixture {
 	t.Helper()
 	f := &fixture{dir: t.TempDir()}
 	f.app = filepath.Join(f.dir, "app")
-	source := filepath.Join(f.dir, "source")
-	if err := os.MkdirAll(filepath.Join(source, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	motd, err := os.ReadFile("../../../deploy/motd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(source, "deploy/motd"), string(motd), 0)
-	switch failure {
-	case "linked-worktree":
-		// .git as a "gitdir:" file naming Git data outside the checkout.
-		if err := os.Remove(filepath.Join(source, ".git")); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(source, ".git"), "gitdir: "+filepath.Join(f.dir, "elsewhere")+"\n", 0)
-	case "commondir":
-		write(t, filepath.Join(source, ".git", "commondir"), filepath.Join(f.dir, "elsewhere")+"\n", 0)
-	case "alternates":
-		write(t, filepath.Join(source, ".git", "objects", "info", "alternates"), filepath.Join(f.dir, "elsewhere", "objects")+"\n", 0)
-	case "git-include":
-		write(t, filepath.Join(source, ".git", "config"), "[include]\n\tpath = "+filepath.Join(f.dir, "elsewhere.gitconfig")+"\n", 0)
-	case "git-hooks-path":
-		write(t, filepath.Join(source, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n\thooksPath = "+filepath.Join(f.dir, "hooks")+"\n", 0)
-	case "git-comment-continuation":
-		write(t, filepath.Join(source, ".git", "config"), "[core]\n# comment \\\nsshCommand = "+filepath.Join(f.dir, "wrapper")+"\n", 0)
-	case "git-quoted-ext-url":
-		write(t, filepath.Join(source, ".git", "config"), "[remote \"origin\"]\n\turl = \"ext\"::touch "+filepath.Join(f.dir, "pwned")+"\n", 0)
-	}
 	write(t, filepath.Join(f.app, "release-marker"), "original", 0)
 	if failure != "legacy-start" {
 		write(t, filepath.Join(f.app, "lib/readiness.js"), "", 0)
@@ -140,14 +111,6 @@ func run(t *testing.T, failure string) *fixture {
 	f.fake = &runner.Fake{Handle: func(c runner.Cmd) (string, int) {
 		args := strings.Join(c.Args, " ")
 		switch c.Name {
-		case "git":
-			switch {
-			case strings.Contains(args, "--abbrev-ref"):
-				return "main\n", 0
-			case strings.Contains(args, "rev-parse"):
-				return "abcdef0\n", 0
-			}
-			return "", 0
 		case "runuser":
 			for i, a := range c.Args {
 				if a == "_" && i+3 < len(c.Args) {
@@ -197,36 +160,23 @@ func run(t *testing.T, failure string) *fixture {
 		}
 		return "", 0
 	}}
+	rf := newReleaseFixture(t, "v2026.11.07.2", strings.Repeat("ab", 20))
+	srv := rf.server(t)
+	verifier := &fakeVerifier{}
+	if failure == "signature" {
+		verifier.failOn = "pages-linux-amd64"
+	}
 	settings := install.Settings{
 		InstallConfig: filepath.Join(f.dir, "install"), AppDir: f.app, AppUser: me.Username,
-		SrcDir: source, EnvFile: filepath.Join(f.dir, "pages.env"), CLITarget: filepath.Join(f.dir, "pages-cli"), Port: "4312",
+		EnvFile: filepath.Join(f.dir, "pages.env"), CLITarget: filepath.Join(f.dir, "pages-cli"), Port: "4312",
 	}
 	var opts Options
 	opts = Options{
 		Settings: settings, Runner: f.fake, Log: term.Buffer(&f.out),
-		NoPull: failure != "pull", Yes: true, Force: failure == "active-write-force", SkipTemplateSync: true,
+		Yes: true, FromSource: failure == "from-source", Force: failure == "active-write-force", SkipTemplateSync: true,
 		ServiceFile: filepath.Join(f.dir, "pages.service"), MotdFile: filepath.Join(f.dir, "motd"),
-		Build: func(_ context.Context, _, out string) error {
-			if failure == "build" {
-				return errors.New("go build: synthetic failure")
-			}
-			switch failure {
-			case "symlink-build":
-				// A build that leaves a link: root must not follow it into
-				// a file another account could control.
-				elsewhere := filepath.Join(f.dir, "elsewhere")
-				if err := os.WriteFile(elsewhere, []byte("candidate"), 0o755); err != nil {
-					return err
-				}
-				return os.Symlink(elsewhere, out)
-			case "writable-build":
-				if err := os.WriteFile(out, []byte("candidate"), 0o755); err != nil {
-					return err
-				}
-				return os.Chmod(out, 0o777)
-			}
-			return os.WriteFile(out, []byte("candidate"), 0o755)
-		},
+		Tag: rf.tag.String(), Arch: "amd64", HTTPClient: srv.Client(), Verifier: verifier,
+		ReleaseBaseURL: srv.URL + "/download", ReleaseLatestURL: srv.URL + "/latest",
 		Handoff: func(ctx context.Context, bin, candidate string) error {
 			f.handoff = describe(t, bin) + " " + describe(t, candidate)
 			return Activate(ctx, opts, candidate)
@@ -243,7 +193,7 @@ func run(t *testing.T, failure string) *fixture {
 		Sleep:   func(time.Duration) {},
 		Rename: func(oldpath, newpath string) error {
 			if failure == "activate" && newpath == f.app {
-				if target, _ := os.Readlink(oldpath); strings.Contains(target, "/abcdef0-") {
+				if target, _ := os.Readlink(oldpath); strings.Contains(target, ".releases/dev-") {
 					return errors.New("synthetic activation failure")
 				}
 			}
@@ -272,15 +222,15 @@ func TestReleaseUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, failure := range []string{"build", "module", "compatibility", "active-write", "active-write-force", "activate", "start", "legacy-start", "readiness", "stop", "stale", "reload", "unmanaged-link", "pull", "none", "writable-build", "symlink-build", "unsafe-root", "linked-worktree", "commondir", "alternates", "git-include", "git-hooks-path", "git-comment-continuation", "git-quoted-ext-url"} {
+	for _, failure := range []string{"signature", "from-source", "module", "compatibility", "active-write", "active-write-force", "activate", "start", "legacy-start", "readiness", "stop", "stale", "reload", "unmanaged-link", "none", "unsafe-root"} {
 		t.Run(failure, func(t *testing.T) {
 			f := run(t, failure)
-			succeeds := failure == "none" || failure == "pull" || failure == "writable-build" || failure == "active-write-force"
+			succeeds := failure == "none" || failure == "active-write-force"
 			if (f.err == nil) != succeeds {
 				t.Fatalf("err = %v, want success=%v\n%s", f.err, succeeds, f.out.String())
 			}
 			if succeeds {
-				if got := read(t, filepath.Join(f.app, "pages")); got != "candidate" {
+				if got := read(t, filepath.Join(f.app, "pages")); !strings.HasSuffix(got, "pages-amd64-v2026.11.07.2") {
 					t.Fatalf("active release = %q", got)
 				}
 			} else if got := read(t, filepath.Join(f.app, "release-marker")); got != "original" {
@@ -310,6 +260,13 @@ func TestReleaseUpdate(t *testing.T) {
 				}
 				if !strings.Contains(strings.Join(f.services, "\n"), "start original") {
 					t.Fatalf("predecessor never restarted: %v", f.services)
+				}
+			}
+			// Installing never runs version control or a toolchain.
+			for _, c := range f.fake.Calls() {
+				switch c.Name {
+				case "git", "make", "go", "node", "npm":
+					t.Fatalf("update ran %s", c)
 				}
 			}
 			if failure == "stop" {
@@ -368,17 +325,14 @@ func TestReleaseUpdate(t *testing.T) {
 			} else if _, err := os.Stat(filepath.Join(f.dir, "motd")); err == nil {
 				t.Fatal("a failed update must not touch the login banner")
 			}
-			if failure == "pull" && !strings.Contains(f.fake.Log(), "merge --ff-only origin/main") {
-				t.Fatalf("no fast-forward:\n%s", f.fake.Log())
-			}
 			switch failure {
-			case "symlink-build":
-				if !strings.Contains(f.err.Error(), "refusing to hand off") || f.handoff != "" {
-					t.Fatalf("a linked build output must not be executed:\n%s", f.out.String())
+			case "signature":
+				if !strings.Contains(f.err.Error(), "installed service untouched") || f.handoff != "" || len(f.services) != 0 {
+					t.Fatalf("an unverified binary must never be executed: %v\n%s", f.err, f.out.String())
 				}
-			case "linked-worktree", "commondir", "alternates", "git-include", "git-hooks-path", "git-comment-continuation", "git-quoted-ext-url":
-				if !strings.Contains(f.out.String()+f.err.Error(), "plain clone") || f.handoff != "" || strings.Contains(f.fake.Log(), "fetch") {
-					t.Fatalf("an external Git directory or config must stop the update before git runs: %v\n%s\n%s", f.err, f.out.String(), f.fake.Log())
+			case "from-source":
+				if !strings.Contains(f.err.Error(), "never builds on the box") || len(f.services) != 0 {
+					t.Fatalf("a candidate built on the box must be refused: %v\n%s", f.err, f.out.String())
 				}
 			case "unsafe-root":
 				if !strings.Contains(f.out.String()+f.err.Error(), "unsafe installation directory") || f.handoff != "" {
@@ -424,6 +378,32 @@ func TestReleaseUpdate(t *testing.T) {
 				t.Fatalf("drain file left behind: %s.update.drain", f.app)
 			}
 		})
+	}
+}
+
+// A candidate that is a link is refused: root must not follow it into a file
+// another account could control. A loose mode is tightened.
+func TestTrustedCandidate(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, install.BinaryName)
+	write(t, bin, "candidate", 0o600)
+	if err := os.Chmod(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := trustedCandidate(dir); err != nil || got != bin {
+		t.Fatal(got, err)
+	}
+	if st, _ := os.Stat(bin); st.Mode().Perm() != 0o755 {
+		t.Fatal(st.Mode())
+	}
+	if err := os.Rename(bin, bin+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin+".real", bin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedCandidate(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatal(err)
 	}
 }
 

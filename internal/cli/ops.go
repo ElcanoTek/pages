@@ -40,8 +40,8 @@ func settings() install.Settings { return install.Load(os.Getenv) }
 // passthroughEnv are the variables a re-executed verb must keep (sudo
 // filters the environment).
 var passthroughEnv = []string{
-	"PAGES_UPDATE_YES", "PAGES_UPDATE_NO_PULL", "PAGES_UPDATE_FORCE", "PAGES_UPDATE_WAIT", "PAGES_SKIP_TEMPLATE_SYNC", "PAGES_SERVICE_FILE", "PAGES_MOTD_FILE",
-	"PAGES_FROM_SOURCE", "PAGES_RELEASE_TAG", "PAGES_CURRENT_VERSION", "PAGES_ALLOW_DOWNGRADE", "PAGES_RELEASE_BASE_URL", "PAGES_RELEASE_LATEST_URL", "PAGES_COSIGN_URL", "PAGES_COSIGN_BIN", "PAGES_SIGSTORE_TRUSTED_ROOT", "PAGES_COSIGN_CACHE_DIR", "PAGES_VERIFIED_STAGE_DIR",
+	"PAGES_UPDATE_YES", "PAGES_UPDATE_FORCE", "PAGES_UPDATE_WAIT", "PAGES_SKIP_TEMPLATE_SYNC", "PAGES_SERVICE_FILE", "PAGES_MOTD_FILE",
+	"PAGES_RELEASE_TAG", "PAGES_ALLOW_DOWNGRADE", "PAGES_RELEASE_BASE_URL", "PAGES_RELEASE_LATEST_URL", "PAGES_COSIGN_URL", "PAGES_COSIGN_BIN", "PAGES_SIGSTORE_TRUSTED_ROOT", "PAGES_COSIGN_CACHE_DIR", "PAGES_VERIFIED_STAGE_DIR",
 	"PAGES_OS_RELEASE", "PAGES_BOOTSTRAP_NON_INTERACTIVE", "TERM",
 }
 
@@ -61,6 +61,15 @@ func reexecArgv(wrapper []string, s install.Settings, self, verb string, args []
 	return append(argv, args...)
 }
 
+// sudoWrapper is the sudo prefix for a verb. `pages update` may carry a GitHub
+// token: sudo keeps it by name, since argv is world-readable.
+func sudoWrapper(sudo, verb string) []string {
+	if verb == "update" && (os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "") {
+		return []string{sudo, "--preserve-env=GH_TOKEN,GITHUB_TOKEN", "--"}
+	}
+	return []string{sudo, "--"}
+}
+
 // elevate re-executes `pages verb args...` through sudo when not root. It
 // returns only when already root (false) or on failure (true, after
 // printing why).
@@ -78,7 +87,7 @@ func elevate(verb string, args []string) (failed bool) {
 		Fail(verb, "needs root: run it as root (sudo is not installed)")
 		return true
 	}
-	argv := reexecArgv([]string{sudo, "--"}, settings(), self, verb, args)
+	argv := reexecArgv(sudoWrapper(sudo, verb), settings(), self, verb, args)
 	err = Exec(sudo, argv, os.Environ())
 	Fail(verb, "could not re-run with sudo: %v", err)
 	return true

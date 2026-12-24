@@ -20,6 +20,7 @@ import (
 	"github.com/ElcanoTek/pages/internal/ops/install"
 	"github.com/ElcanoTek/pages/internal/ops/runner"
 	"github.com/ElcanoTek/pages/internal/ops/term"
+	"github.com/ElcanoTek/pages/internal/ops/update"
 )
 
 // Static-looking fixture secrets. The leakage test asserts none of these
@@ -35,24 +36,23 @@ var secrets = map[string]string{
 const redactedDBURL = "postgres://pages@127.0.0.1:5432/pages?sslmode=disable"
 
 type opts struct {
-	args                 []string
-	envFile              string
-	statPerms            string
-	runningPrevious      bool
-	inactive             bool
-	gitBehind, gitRemote string
-	gitBranch, gitTag    string
-	lsRemoteFail         bool
-	readyzFails          int
-	dbPassword           string
-	psqlFail             bool
-	pagesPort            string
-	euid                 int
-	caddySnippet         string
-	caddyfile            string
-	certErr              error
-	missingTools         map[string]bool
-	fromSource           bool
+	args            []string
+	envFile         string
+	statPerms       string
+	runningPrevious bool
+	inactive        bool
+	version, latest string
+	leftovers       []string // paths created under the fixture's root
+	installedTools  []string // of node and go
+	rootHidden      bool
+	readyzFails     int
+	dbPassword      string
+	psqlFail        bool
+	pagesPort       string
+	euid            int
+	caddySnippet    string
+	caddyfile       string
+	certErr         error
 }
 
 type result struct {
@@ -73,11 +73,10 @@ func doctor(t *testing.T, o opts) result {
 	dir := t.TempDir()
 	release := filepath.Join(dir, "release-current")
 	previous := filepath.Join(dir, "release-previous")
-	source := filepath.Join(dir, "source")
 	app := filepath.Join(dir, "app")
 	envPath := filepath.Join(dir, "pages.env")
 	osRelease := filepath.Join(dir, "os-release")
-	for _, d := range []string{release, previous, filepath.Join(source, ".git")} {
+	for _, d := range []string{release, previous, filepath.Join(dir, "root")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -142,10 +141,28 @@ func doctor(t *testing.T, o opts) result {
 	act := func(s string) { mu.Lock(); actions = append(actions, s); mu.Unlock() }
 	active := !o.inactive
 	readyz := 0
-	if o.gitRemote == "" {
-		o.gitRemote = "abc1230"
+	for _, p := range o.leftovers {
+		if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	fake := &runner.Fake{Missing: o.missingTools, Handle: func(c runner.Cmd) (string, int) {
+	if o.rootHidden {
+		if err := os.Chmod(filepath.Join(dir, "root"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "root"), 0o755) })
+	}
+	missing := map[string]bool{"node": true, "go": true}
+	for _, tool := range o.installedTools {
+		delete(missing, tool)
+	}
+	if o.version == "" {
+		o.version = "v2026.11.07.2"
+	}
+	if o.latest == "" {
+		o.latest = "v2026.11.07.2"
+	}
+	fake := &runner.Fake{Missing: missing, Handle: func(c runner.Cmd) (string, int) {
 		args := strings.Join(c.Args, " ")
 		switch c.Name {
 		case "systemctl":
@@ -177,32 +194,6 @@ func doctor(t *testing.T, o opts) result {
 			}
 			act(fmt.Sprintf("%s pgpassword=%s argv=%s", c.Name, pw, args))
 			return "1\n", 0
-		case "git":
-			switch {
-			case strings.Contains(args, "fetch"):
-				act("git-fetch")
-			case strings.Contains(args, "ls-remote"):
-				act("git-ls-remote")
-				if o.lsRemoteFail {
-					return "", 1
-				}
-				return o.gitRemote + "\trefs/heads/main\n", 0
-			case strings.Contains(args, "--abbrev-ref"):
-				if o.gitBranch != "" {
-					return o.gitBranch + "\n", 0
-				}
-				return "main\n", 0
-			case strings.Contains(args, "describe --tags --exact-match HEAD"):
-				if o.gitTag != "" {
-					return o.gitTag + "\n", 0
-				}
-				return "", 128
-			case strings.Contains(args, "rev-list --count"):
-				return o.gitBehind + "\n", 0
-			case strings.Contains(args, "rev-parse"):
-				return "abc1230\n", 0
-			}
-			return "", 0
 		case "rpm":
 			return "6.9.0-100.fc40.x86_64\n", 0
 		case "caddy":
@@ -213,7 +204,7 @@ func doctor(t *testing.T, o opts) result {
 		return "", 0
 	}}
 	settings := install.Settings{
-		InstallConfig: filepath.Join(dir, "install"), AppDir: app, AppUser: "contoso", SrcDir: source,
+		InstallConfig: filepath.Join(dir, "install"), AppDir: app, AppUser: "contoso", LegacySrcDir: filepath.Join(dir, "srv/pages"),
 		EnvFile: envPath, CLITarget: cli, Port: "4312",
 	}
 	if o.pagesPort != "" {
@@ -236,7 +227,15 @@ func doctor(t *testing.T, o opts) result {
 	var out bytes.Buffer
 	options := Options{
 		Settings: settings, Runner: fake, Log: term.Buffer(&out), EUID: o.euid, Username: "contoso",
-		FromSource:   o.fromSource,
+		Version:    o.version,
+		SourceDirs: []string{filepath.Join(dir, "opt/pages-src"), filepath.Join(dir, "root/pages-src")},
+		GoRoot:     filepath.Join(dir, "go"),
+		LatestRelease: func(context.Context) (update.Tag, error) {
+			if o.latest == "unreachable" {
+				return update.Tag{}, errors.New("feed denied")
+			}
+			return update.ParseTag(o.latest)
+		},
 		CaddySnippet: snippet, Caddyfile: filepath.Join(dir, "Caddyfile"), OSRelease: osRelease,
 		StatOwner: func(string) (string, error) { return statPerms, nil },
 		Readable:  func(p string) bool { return o.envFile != "unreadable" && readable(p) },
@@ -300,11 +299,8 @@ func must(t *testing.T, r result, code int, patterns ...string) {
 
 func TestCheckOnHealthyBoxChangesNothing(t *testing.T) {
 	r := doctor(t, opts{args: []string{"--check"}, euid: 1000})
-	must(t, r, 0, `box healthy`, `/readyz`, `current with origin/main`,
+	must(t, r, 0, `box healthy`, `/readyz`, `no newer release published \(latest: v2026\.11\.07\.2\)`,
 		`registrable domain \(northwind\.example\) differs from the dashboard's \(contoso\.example\)`)
-	if !strings.Contains(r.log(), "git-ls-remote\n") || strings.Contains(r.log(), "git-fetch") {
-		t.Fatalf("freshness must come from ls-remote, never fetch:\n%s", r.log())
-	}
 	if regexp.MustCompile(`(start|restart|chown|chmod) `).MatchString(r.log()) {
 		t.Fatalf("read-only run repaired something:\n%s", r.log())
 	}
@@ -325,7 +321,7 @@ func TestRepairsPermsStoppedServiceAndStaleRelease(t *testing.T) {
 }
 
 func TestCheckFlagsMissingEnvAndSharedDomains(t *testing.T) {
-	must(t, doctor(t, opts{args: []string{"--check"}, envFile: "missing", euid: 1000}), 1, `missing — run scripts/bootstrap\.sh`)
+	must(t, doctor(t, opts{args: []string{"--check"}, envFile: "missing", euid: 1000}), 1, `missing — run sudo pages bootstrap`)
 	must(t, doctor(t, opts{args: []string{"--check"}, envFile: "shared-domain", euid: 1000}), 1, `shares the registrable domain contoso\.example`)
 	must(t, doctor(t, opts{args: []string{"--check"}, envFile: "etld-same", euid: 1000}), 1, `shares the registrable domain contoso\.co\.uk`)
 }
@@ -375,16 +371,42 @@ func TestWaitsForReadinessAfterRepairStart(t *testing.T) {
 	}
 }
 
-func TestLsRemoteFreshness(t *testing.T) {
-	behind := doctor(t, opts{args: []string{"--check"}, gitRemote: "def4567", gitBehind: "3", euid: 1000})
-	must(t, behind, 0, `3 commit\(s\) behind origin/main — run: sudo pages update`)
-	if strings.Contains(behind.output, "current with origin/main") || strings.Contains(behind.log(), "git-fetch") {
-		t.Fatal(behind.output)
-	}
-	unreachable := doctor(t, opts{args: []string{"--check"}, gitRemote: "def4567", lsRemoteFail: true, euid: 1000})
-	must(t, unreachable, 0, `could not reach origin`)
-	if strings.Contains(unreachable.output, "behind origin/main") || strings.Contains(unreachable.output, "current with origin/main") {
+func TestReleaseFreshness(t *testing.T) {
+	check := []string{"--check"}
+	must(t, doctor(t, opts{args: check, latest: "v2026.11.08.1", euid: 1000}), 0,
+		`release v2026\.11\.08\.1 is available \(installed: v2026\.11\.07\.2\) — run: sudo pages update`)
+	unreachable := doctor(t, opts{args: check, latest: "unreachable", euid: 1000})
+	must(t, unreachable, 0, `could not read the latest release from GitHub`)
+	if strings.Contains(unreachable.output, "no newer release") {
 		t.Fatal(unreachable.output)
+	}
+	// A build made on the box, or by hand, is not a signed release.
+	for _, v := range []string{"dev", "2026.11.07.2+3.gabcdef0"} {
+		must(t, doctor(t, opts{args: check, version: v, euid: 1000}), 0, `is not a signed release build — install one: sudo pages update`)
+	}
+}
+
+func TestBinaryOnly(t *testing.T) {
+	check := []string{"--check"}
+	clean := doctor(t, opts{args: check, euid: 1000})
+	must(t, clean, 0, `✓ binary-only install: no source checkout, node or go on this box\n`)
+
+	src := doctor(t, opts{args: check, leftovers: []string{"opt/pages-src", "root/pages-src", "srv/pages/.git", "go/bin/go"}, euid: 1000})
+	must(t, src, 0, `! leftover source checkout at (\S+)/opt/pages-src — .*: sudo rm -rf \S+/opt/pages-src\n`,
+		`sudo rm -rf \S+/root/pages-src\n`, `sudo rm -rf \S+/srv/pages\n`, `Go toolchain at \S+/go — .*: sudo rm -rf \S+/go\n`)
+	if strings.Contains(src.output, "✓ binary-only") {
+		t.Fatal(src.output)
+	}
+	if _, err := os.Stat(filepath.Join(src.dir, "opt/pages-src")); err != nil {
+		t.Fatal("doctor only reports; it must not remove the checkout")
+	}
+
+	tools := doctor(t, opts{args: check, installedTools: []string{"node", "go"}, euid: 1000})
+	must(t, tools, 0, `node installed at /usr/bin/node — .*: sudo dnf remove nodejs`, `go installed at /usr/bin/go — .*: sudo dnf remove golang`)
+
+	// The service user cannot look under /root: the pass says what it skipped.
+	if os.Geteuid() != 0 {
+		must(t, doctor(t, opts{args: check, rootHidden: true, euid: 1000}), 0, `✓ binary-only install: .* \(\S+/root/pages-src not visible to contoso; sudo pages doctor checks it\)`)
 	}
 }
 
@@ -458,27 +480,4 @@ func TestHelpers(t *testing.T) {
 	if pw != "p:w" || red != "postgres://pages@x@127.0.0.1/pages" {
 		t.Fatal(pw, red) // the shell split at the FIRST '@', as libpq-unaware text
 	}
-}
-
-func TestSignedReleaseModeDoesNotRequireGoOrMakeAndAcceptsReleaseTag(t *testing.T) {
-	r := doctor(t, opts{
-		args:         []string{"--check"},
-		euid:         1000,
-		missingTools: map[string]bool{"go": true, "make": true},
-		gitBranch:    "HEAD",
-		gitTag:       "v2026.11.07.2",
-	})
-	must(t, r, 0,
-		`git present \(pages update installs verified signed release binaries\)`,
-		`checkout at release tag v2026\.11\.07\.2`,
-		`box healthy`,
-	)
-
-	rFromSource := doctor(t, opts{
-		args:         []string{"--check"},
-		euid:         1000,
-		fromSource:   true,
-		missingTools: map[string]bool{"go": true, "make": true},
-	})
-	must(t, rFromSource, 0, `go, make missing — pages update --from-source cannot build`)
 }

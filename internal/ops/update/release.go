@@ -438,21 +438,45 @@ func BaseURL() string {
 // Downloader fetches URLs to files with a size ceiling.
 type Downloader struct {
 	Client *http.Client
+	// Token, when set, authenticates requests to the GitHub API (a higher rate
+	// limit; the repository is public, so none is needed). It is sent to
+	// api.github.com over https only, never to a mirror or a download host.
+	Token string
 }
 
 // NewDownloader returns a Downloader with conservative timeouts.
-func NewDownloader() *Downloader {
-	return &Downloader{Client: &http.Client{Timeout: 15 * time.Minute}}
+func NewDownloader(token string) *Downloader {
+	return &Downloader{Client: &http.Client{Timeout: 15 * time.Minute}, Token: token}
+}
+
+// GitHubToken is the optional API token in the environment: GH_TOKEN, else
+// GITHUB_TOKEN (the gh CLI's order).
+func GitHubToken() string {
+	if t := os.Getenv("GH_TOKEN"); t != "" {
+		return t
+	}
+	return os.Getenv("GITHUB_TOKEN")
+}
+
+func (d *Downloader) request(ctx context.Context, url string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "pages-update")
+	if d.Token != "" && req.URL.Scheme == "https" && req.URL.Host == "api.github.com" {
+		req.Header.Set("Authorization", "Bearer "+d.Token)
+	}
+	return req, nil
 }
 
 // Get downloads url to path (mode 0600, never executable), refusing a body
 // larger than limit.
 func (d *Downloader) Get(ctx context.Context, url, path string, limit int64) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := d.request(ctx, url)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "pages-update")
 	resp, err := d.Client.Do(req)
 	if err != nil {
 		return err
@@ -504,12 +528,11 @@ func (d *Downloader) LatestTag(ctx context.Context, latestURL string) (Tag, erro
 	if url == "" {
 		url = DefaultLatestURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := d.request(ctx, url)
 	if err != nil {
 		return Tag{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "pages-update")
 	resp, err := d.Client.Do(req)
 	if err != nil {
 		return Tag{}, err
@@ -517,7 +540,14 @@ func (d *Downloader) LatestTag(ctx context.Context, latestURL string) (Tag, erro
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return Tag{}, &HTTPError{URL: url, Status: resp.StatusCode}
+		err := &HTTPError{URL: url, Status: resp.StatusCode}
+		switch {
+		case resp.StatusCode == http.StatusUnauthorized && req.Header.Get("Authorization") != "":
+			return Tag{}, fmt.Errorf("%w (GitHub rejected GH_TOKEN/GITHUB_TOKEN; unset it, the repository is public)", err)
+		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+			return Tag{}, fmt.Errorf("%w (probably GitHub's API rate limit; retry later, set GH_TOKEN, or name the release with --tag)", err)
+		}
+		return Tag{}, err
 	}
 	var body struct {
 		TagName string `json:"tag_name"`
@@ -536,7 +566,6 @@ type FetchOptions struct {
 	BaseURL        string
 	Current        string
 	AllowDowngrade bool
-	Commit         string
 }
 
 // Fetched is a verified release on disk.
@@ -605,7 +634,7 @@ func FetchRelease(ctx context.Context, d *Downloader, v Verifier, o FetchOptions
 	if err := get(ManifestFile, maxMetaBytes); err != nil {
 		return nil, err
 	}
-	man, err := verifiedManifest(o.Dir, sums, o.Tag, o.Commit, o.Arch)
+	man, err := verifiedManifest(o.Dir, sums, o.Tag, o.Arch)
 	if err != nil {
 		return nil, err
 	}
@@ -657,10 +686,10 @@ func FetchRelease(ctx context.Context, d *Downloader, v Verifier, o FetchOptions
 
 // LoadVerified re-verifies a staging directory already populated on disk (for
 // example by scripts/update.sh). It checks the private directory, the cosign
-// signature on SHA256SUMS, release.json's hash + tag + commit, the binary's
+// signature on SHA256SUMS, release.json's hash + tag, the binary's
 // hash + ELF machine + cosign signature, and returns an open file descriptor
 // to the verified binary.
-func LoadVerified(ctx context.Context, v Verifier, dir string, tag Tag, arch, commit string) (*Fetched, error) {
+func LoadVerified(ctx context.Context, v Verifier, dir string, tag Tag, arch string) (*Fetched, error) {
 	if !SupportedArch(arch) {
 		return nil, fmt.Errorf("no pages release is published for linux/%s (amd64 and arm64 are)", arch)
 	}
@@ -677,7 +706,7 @@ func LoadVerified(ctx context.Context, v Verifier, dir string, tag Tag, arch, co
 	if err != nil {
 		return nil, err
 	}
-	man, err := verifiedManifest(dir, sums, tag, commit, arch)
+	man, err := verifiedManifest(dir, sums, tag, arch)
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +772,7 @@ func verifiedSums(ctx context.Context, v Verifier, dir, private string) (Sums, e
 	return ParseSums(raw)
 }
 
-func verifiedManifest(dir string, sums Sums, tag Tag, commit, arch string) (Manifest, error) {
+func verifiedManifest(dir string, sums Sums, tag Tag, arch string) (Manifest, error) {
 	want, ok := sums[ManifestFile]
 	if !ok {
 		return Manifest{}, fmt.Errorf("the signed %s does not list %s", SumsFile, ManifestFile)
@@ -759,9 +788,6 @@ func verifiedManifest(dir string, sums Sums, tag Tag, commit, arch string) (Mani
 	m, err := ParseManifest(raw, tag)
 	if err != nil {
 		return Manifest{}, err
-	}
-	if commit != "" && !strings.EqualFold(m.Commit, commit) {
-		return Manifest{}, fmt.Errorf("%s says %s is commit %s, but the tag resolves to %s here — refusing a release whose tag was moved", ManifestFile, tag, m.Commit, commit)
 	}
 	asset := BinaryAsset(arch)
 	for _, key := range []string{"linux/" + arch, arch, asset} {

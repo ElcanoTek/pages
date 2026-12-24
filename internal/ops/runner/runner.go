@@ -2,7 +2,7 @@
 // Copyright (c) 2026 ElcanoTek, Inc.
 
 // Package runner is the one door the operator tooling uses to run external
-// commands (systemctl, runuser, pg_dump, caddy, git, journalctl, sshd, dnf …).
+// commands (systemctl, runuser, pg_dump, caddy, journalctl, sshd, dnf …).
 // Every operator flow takes a Runner instead of calling os/exec directly, so a
 // test can hand it a Fake that records the calls and scripts their outcomes —
 // the Go counterpart of the shimmed-PATH fakes the shell tests used — and the

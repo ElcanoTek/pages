@@ -48,7 +48,7 @@ func doctorPlan(args []string, euid int, me string, s install.Settings, self str
 		if err != nil {
 			runuser = "runuser"
 		}
-		return reexecArgv([]string{runuser, "-u", s.AppUser, "--"}, s, self, "doctor", args, "GIT_OPTIONAL_LOCKS=0", droppedMarker), ""
+		return reexecArgv([]string{runuser, "-u", s.AppUser, "--"}, s, self, "doctor", args, droppedMarker), ""
 	default:
 		sudo, err := exec.LookPath("sudo")
 		if err != nil {
@@ -56,7 +56,7 @@ func doctorPlan(args []string, euid int, me string, s install.Settings, self str
 			// account can see (the doctor says what it could not read).
 			return nil, ""
 		}
-		return reexecArgv([]string{sudo, "-u", s.AppUser, "--"}, s, self, "doctor", args, "GIT_OPTIONAL_LOCKS=0", droppedMarker), ""
+		return reexecArgv([]string{sudo, "-u", s.AppUser, "--"}, s, self, "doctor", args, droppedMarker), ""
 	}
 }
 

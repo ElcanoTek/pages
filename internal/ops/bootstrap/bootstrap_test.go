@@ -38,20 +38,17 @@ func newBox(t *testing.T) *box {
 	t.Helper()
 	dir := t.TempDir()
 	b := &box{dir: dir, roles: map[string]bool{}}
-	src := filepath.Join(dir, "src")
-	for _, p := range []string{filepath.Join(src, ".git"), filepath.Join(src, "deploy"), filepath.Join(dir, "etc/ssh"), filepath.Join(dir, "var/lib/pgsql/data")} {
+	for _, p := range []string{filepath.Join(dir, "etc/ssh"), filepath.Join(dir, "var/lib/pgsql/data")} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_ = os.WriteFile(filepath.Join(src, "go.mod"), []byte("module github.com/ElcanoTek/pages\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(src, "deploy/motd"), []byte("Northwind banner\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "self"), []byte("pages binary"), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "var/lib/pgsql/data/PG_VERSION"), []byte("16\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "var/lib/pgsql/data/pg_hba.conf"), []byte("local all all peer\nhost    all             all             127.0.0.1/32            ident\nhost    all             all             ::1/128                 ident\n"), 0o600)
 	b.settings = install.Settings{
 		InstallConfig: filepath.Join(dir, "etc/default/pages-install"), AppDir: filepath.Join(dir, "opt/pages"), AppUser: "contoso",
-		SrcDir: src, EnvFile: filepath.Join(dir, "etc/default/pages"), CLITarget: filepath.Join(dir, "usr/local/bin/pages"), Port: "4312",
+		EnvFile: filepath.Join(dir, "etc/default/pages"), CLITarget: filepath.Join(dir, "usr/local/bin/pages"), Port: "4312",
 	}
 	b.env = map[string]string{
 		"PAGES_BOOTSTRAP_NON_INTERACTIVE": "1", "AUTH_SIGNING_PUBKEY": pubkey,
@@ -63,8 +60,6 @@ func newBox(t *testing.T) *box {
 		switch c.Name {
 		case "id":
 			return "", 1 // no service account yet
-		case "git":
-			return "abcdef0\n", 0
 		case "runuser":
 			if strings.Contains(args, "psql") && c.Stdin != nil {
 				sql, _ := io.ReadAll(c.Stdin)
@@ -100,7 +95,7 @@ func (b *box) run(t *testing.T) error {
 	t.Helper()
 	b.out.Reset()
 	return Run(context.Background(), Options{
-		Settings: b.settings, SrcDir: b.settings.SrcDir, Runner: b.fake, Log: term.Buffer(&b.out),
+		Settings: b.settings, Runner: b.fake, Log: term.Buffer(&b.out),
 		Getenv: func(k string) string { return b.env[k] }, Self: filepath.Join(b.dir, "self"), Root: b.dir,
 		Probe: func(context.Context, string) bool { return true }, Sleep: func(time.Duration) {},
 		Migrate:      func(context.Context, string) error { return nil },
@@ -172,8 +167,28 @@ func TestBootstrapInstallsAndReruns(t *testing.T) {
 	if !strings.Contains(string(unit), "ExecStart="+b.settings.AppDir+"/pages serve") || !strings.Contains(string(unit), "User=contoso") {
 		t.Fatal(string(unit))
 	}
-	if motd, _ := os.ReadFile(filepath.Join(b.dir, "etc/motd")); string(motd) != "Northwind banner\n" {
+	want, err := install.Motd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if motd, _ := os.ReadFile(filepath.Join(b.dir, "etc/motd")); string(motd) != want {
 		t.Fatal(string(motd))
+	}
+	// Binary-only: no checkout is copied, no git or toolchain is installed or run.
+	for _, c := range b.fake.Calls() {
+		switch c.Name {
+		case "git", "make", "go", "node", "cp":
+			t.Fatalf("bootstrap ran %s", c)
+		case "dnf":
+			for _, a := range c.Args {
+				if a == "git" || a == "golang" || a == "make" || a == "nodejs" {
+					t.Fatalf("bootstrap installs %s", a)
+				}
+			}
+		}
+	}
+	if cfg, _ := os.ReadFile(b.settings.InstallConfig); strings.Contains(string(cfg), "SRC_DIR") {
+		t.Fatal(string(cfg))
 	}
 	site, _ := os.ReadFile(filepath.Join(b.dir, "etc/caddy/conf.d/pages.caddy"))
 	if strings.Count(string(site), "\ttls internal\n") != 2 || !strings.Contains(string(site), "pages.contoso.example {") {
@@ -349,7 +364,7 @@ func TestBootstrapRejectsUntrustedActiveRelease(t *testing.T) {
 	}
 	before := len(b.fake.Log())
 	err = b.run(t)
-	if err == nil || !strings.Contains(err.Error(), "can be changed by an account other than root") || !strings.Contains(err.Error(), "scripts/bootstrap.sh") {
+	if err == nil || !strings.Contains(err.Error(), "can be changed by an account other than root") || !strings.Contains(err.Error(), install.InstallCommand) {
 		t.Fatalf("untrusted active release: %v\n%s", err, b.out.String())
 	}
 	if rerun := b.fake.Log()[before:]; strings.Contains(rerun, "systemctl restart pages.service") {

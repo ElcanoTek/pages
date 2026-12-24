@@ -107,8 +107,8 @@ node --test test/frontend.test.js
 npx playwright test
 
 # Shell job
-for f in install.sh scripts/*.sh scripts/lib/*.sh .claude/hooks/*.sh; do bash -n "$f"; done
-shellcheck -S warning install.sh scripts/*.sh scripts/lib/*.sh .claude/hooks/*.sh
+for f in install.sh scripts/*.sh .claude/hooks/*.sh; do bash -n "$f"; done
+shellcheck -S warning install.sh scripts/*.sh .claude/hooks/*.sh
 ```
 
 Locally, `make ci` is stack-check + vet + lint + `test-race`. What each one is for:
@@ -212,13 +212,14 @@ these at length. Read it before touching the security surface.
 | `internal/pagedata`, `internal/templates`, `internal/uploads`, `internal/preflight` | Managed data, templates, staged uploads, deploy-time preflight |
 | `internal/ops` | Operator tooling behind bootstrap, update, doctor and backup |
 | `internal/testdb` | Per-test throwaway databases for the database suites |
-| `embed.go` | Embeds `public/`, `migrations/`, `templates/` and `docs/` into the binary |
+| `embed.go` | Embeds `public/`, `migrations/`, `templates/`, `docs/`, `deploy/` and `cosign.lock` into the binary |
 | `migrations/` | Ordered SQL. Append a new file; never edit an applied one |
 | `public/shell-assets/` | First-party admin UI JavaScript and CSS (plain browser JS, no build) |
 | `public/assets/flag/` | The Flag design system — **vendored and pinned by `flag.lock`; update with `scripts/flag-sync.sh sync`, never by hand**. `motion/` is the first-party Flag Motion kit, not Flag |
 | `templates/` | Shipped page templates, registered by `pages template sync` |
-| `scripts/` | The pre-binary install bridge (`bootstrap.sh`), the test cluster, the licence-date helper, and the shared `flag-sync.sh` / `stack-check.sh` |
-| `deploy/` | systemd unit, Caddy site blocks, the login banner |
+| `install.sh` | The public installer: verifies the signed release, then runs its `pages bootstrap`. Carries a copy of the `cosign.lock` pin |
+| `scripts/` | Bridges for older boxes (`bootstrap.sh`, `update.sh`), the test cluster, the licence-date helper, and the shared `flag-sync.sh` / `stack-check.sh` |
+| `deploy/` | systemd unit, Caddy site blocks, the login banner; embedded, so installs never read them from disk |
 | `test/` | Front-end unit tests, the Playwright browser suite, the MCP wire golden |
 | `docs/` | The reference documentation index is in the README |
 

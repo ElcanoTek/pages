@@ -9,13 +9,14 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(m map[string]string) Getenv { return func(k string) string { return m[k] } }
 
 func TestServiceProxyAndRerunShareCustomSettings(t *testing.T) {
 	dir := t.TempDir()
-	s := Settings{AppDir: dir + "/app", AppUser: "northwind", SrcDir: dir + "/source", EnvFile: dir + "/pages.env",
+	s := Settings{AppDir: dir + "/app", AppUser: "northwind", EnvFile: dir + "/pages.env",
 		CLITarget: dir + "/bin/pages", Port: "4312", InstallConfig: dir + "/install"}
 	if err := os.WriteFile(s.InstallConfig, []byte(s.RenderConfig()), 0o644); err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestServiceProxyAndRerunShareCustomSettings(t *testing.T) {
 	}
 
 	read := Load(env(map[string]string{"PAGES_INSTALL_CONFIG": s.InstallConfig}))
-	if read.AppDir != s.AppDir || read.AppUser != "northwind" || read.SrcDir != s.SrcDir || read.EnvFile != s.EnvFile ||
+	if read.AppDir != s.AppDir || read.AppUser != "northwind" || read.EnvFile != s.EnvFile ||
 		read.CLITarget != s.CLITarget || read.Port != "4517" || read.PortExplicit {
 		t.Fatalf("%+v", read)
 	}
@@ -77,8 +78,42 @@ func TestServiceProxyAndRerunShareCustomSettings(t *testing.T) {
 	}
 }
 
+// An install file from before signed releases names the source checkout; that
+// is remembered only so doctor can report it, and never written again.
+func TestLegacySourceDirIsReadButNeverWritten(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "install")
+	for value, want := range map[string]string{"/srv/pages-src": "/srv/pages-src", "/srv/x; rm": "", "/srv/../etc": ""} {
+		if err := os.WriteFile(file, []byte("PAGES_SRC_DIR=\"${PAGES_SRC_DIR:-"+value+"}\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := Load(env(map[string]string{"PAGES_INSTALL_CONFIG": file}))
+		if s.LegacySrcDir != want {
+			t.Fatalf("%q read as %q, want %q", value, s.LegacySrcDir, want)
+		}
+		if err := s.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if out := s.RenderConfig() + strings.Join(s.Env(), "\n"); strings.Contains(out, "SRC_DIR") {
+			t.Fatal(out)
+		}
+	}
+	if s := Load(env(map[string]string{"PAGES_INSTALL_CONFIG": "/nonexistent"})); s.LegacySrcDir != "" {
+		t.Fatal(s.LegacySrcDir)
+	}
+}
+
+func TestReleaseName(t *testing.T) {
+	now := time.Date(2026, 11, 7, 10, 15, 0, 0, time.UTC)
+	if got := ReleaseName("v2026.11.07.2", now); !strings.HasPrefix(got, "v2026.11.07.2-20261107T101500Z-") {
+		t.Fatal(got)
+	}
+	if got := ReleaseName("2026.11.07.2+3.gabc/..", now); strings.ContainsAny(got, "+/") {
+		t.Fatal(got)
+	}
+}
+
 func TestUnsupportedPathsAndPortsFailBeforeInstalling(t *testing.T) {
-	base := Settings{AppDir: "/opt/pages", AppUser: "pages", SrcDir: "/opt/pages-src", EnvFile: "/etc/default/pages",
+	base := Settings{AppDir: "/opt/pages", AppUser: "pages", EnvFile: "/etc/default/pages",
 		CLITarget: "/usr/local/bin/pages", Port: "3002", InstallConfig: "/etc/default/pages-install"}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)

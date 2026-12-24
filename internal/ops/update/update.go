@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 ElcanoTek, Inc.
 
-// Package update is `pages update` / `pages rebuild`: build a complete
-// release, then atomically switch the active symlink. The predecessor is
+// Package update is `pages update`: download a signed release from GitHub,
+// verify it, then atomically switch the active symlink. The box holds no
+// source checkout, runs no git and never builds. The predecessor is
 // retained and restored on activation/startup/readiness failure. Database
 // changes are never reversed; only pending migrations explicitly declared
 // backward-compatible run here.
@@ -10,25 +11,23 @@
 // Layout (default paths):
 //
 //	/opt/pages            → symlink to the active release
-//	/opt/pages.releases/  <sha>-<UTC>-<pid>/pages (the binary), assets → /opt/pages.assets
+//	/opt/pages.releases/  <tag>-<UTC>-<pid>/pages (the binary), assets → /opt/pages.assets
 //	/opt/pages.releases/previous → the last successful predecessor
 //	/opt/pages.assets     writable assets shared by every release
 //	/opt/pages.env        optional local .env shared by every release
 //	/usr/local/bin/pages  → /opt/pages/pages (the CLI is the active binary)
 //
 // The work happens in two stages. Stage one (whichever binary the operator
-// ran — possibly the previous release, or the scripts/update.sh shim's
-// temporary build) fast-forwards the checkout and builds the candidate
-// binary. It then hands off to the CANDIDATE (`pages update --activate DIR`),
+// ran — possibly the previous release, or the one the scripts/update.sh bridge
+// downloaded) picks the release tag, refuses a downgrade, and verifies the
+// Sigstore signatures, SHA256SUMS and release.json. It then hands off to the CANDIDATE (`pages update --activate DIR`),
 // so the code that preflights, migrates, renders the systemd unit and decides
-// readiness is always the code being installed — the Go counterpart of the
-// shell updater re-executing itself when scripts/update.sh changed.
+// readiness is always the code being installed.
 package update
 
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,21 +50,23 @@ type Options struct {
 	Runner   runner.Runner
 	Log      *term.Printer
 
-	// FromSource compiles the checkout with `make build` instead of
-	// downloading a signed release binary (--from-source / PAGES_FROM_SOURCE=1).
+	// FromSource says an older pages compiled the candidate from a source
+	// checkout before handing it to this Activate, which refuses it.
 	FromSource bool
 	// Tag pins a specific release tag vYYYY.MM.DD.N (--tag / PAGES_RELEASE_TAG).
 	Tag string
-	// AllowDowngrade permits installing a release older than CurrentVersion
+	// AllowDowngrade permits installing a release older than the deployed one
 	// (--allow-downgrade / PAGES_ALLOW_DOWNGRADE=1).
 	AllowDowngrade bool
-	// CurrentVersion is the running version compared against Tag for
-	// downgrade protection (defaults to version.Version).
+	// CurrentVersion overrides the deployed version the tag is compared with
+	// (default: what the active release's binary reports).
 	CurrentVersion string
 	// ReleaseBaseURL overrides DefaultBaseURL (PAGES_RELEASE_BASE_URL).
 	ReleaseBaseURL string
 	// ReleaseLatestURL overrides DefaultLatestURL (PAGES_RELEASE_LATEST_URL).
 	ReleaseLatestURL string
+	// GitHubToken optionally authenticates GitHub API requests.
+	GitHubToken string
 	// CosignCacheDir caches the pinned cosign binary and its TUF root.
 	CosignCacheDir string
 	// VerifiedStageDir points at a private staging directory already populated
@@ -79,8 +80,6 @@ type Options struct {
 	// Verifier overrides the Cosign verifier in tests.
 	Verifier Verifier
 
-	// NoPull uses the current checkout without fetching (pages rebuild).
-	NoPull bool
 	// Yes skips the confirmation prompt (PAGES_UPDATE_YES=1).
 	Yes bool
 	// Wait waits up to 5 minutes for active staged uploads or write
@@ -98,8 +97,6 @@ type Options struct {
 	Stdin       io.Reader
 	Interactive bool
 
-	// Build compiles the checkout at src into the binary out.
-	Build func(ctx context.Context, src, out string) error
 	// Handoff runs stage two in the candidate binary. The default execs it
 	// (never returning on success).
 	Handoff func(ctx context.Context, binary, candidate string) error
@@ -135,9 +132,6 @@ func (o *Options) defaults() {
 	if o.Stdin == nil {
 		o.Stdin = os.Stdin
 	}
-	if o.Build == nil {
-		o.Build = o.makeBuild
-	}
 	if o.Handoff == nil {
 		o.Handoff = execHandoff
 	}
@@ -158,13 +152,6 @@ func (o *Options) defaults() {
 	}
 	if o.ProcCwd == nil {
 		o.ProcCwd = func(pid int) (string, error) { return filepath.EvalSymlinks(fmt.Sprintf("/proc/%d/cwd", pid)) }
-	}
-	if o.CurrentVersion == "" {
-		if v := os.Getenv("PAGES_CURRENT_VERSION"); v != "" {
-			o.CurrentVersion = v
-		} else {
-			o.CurrentVersion = version.Version
-		}
 	}
 	if o.ReleaseBaseURL == "" {
 		o.ReleaseBaseURL = BaseURL()
@@ -197,208 +184,10 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Msg }
 
+// ErrSourceBuild refuses every request to build on the box.
+const ErrSourceBuild = "Pages installs signed CI releases only and never builds on the box — run `pages update` (or `pages update --tag vYYYY.MM.DD.N`) without --from-source / PAGES_FROM_SOURCE"
+
 func fail(format string, args ...any) error { return &Error{Msg: fmt.Sprintf(format, args...)} }
-
-func gitEnv() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") {
-			env = append(env, kv)
-		}
-	}
-	return append(env,
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ALLOW_PROTOCOL=https:ssh",
-		"GIT_CONFIG_COUNT=3",
-		"GIT_CONFIG_KEY_0=core.hooksPath",
-		"GIT_CONFIG_VALUE_0=/dev/null",
-		"GIT_CONFIG_KEY_1=core.fsmonitor",
-		"GIT_CONFIG_VALUE_1=false",
-		"GIT_CONFIG_KEY_2=core.sharedRepository",
-		"GIT_CONFIG_VALUE_2=false",
-	)
-}
-
-func (o *Options) git(ctx context.Context, args ...string) (string, error) {
-	return runner.Output(ctx, o.Runner, runner.Cmd{
-		Name: "git",
-		Args: append([]string{"-C", o.Settings.SrcDir}, args...),
-		Env:  gitEnv(),
-	})
-}
-
-var allowedGitKeys = map[string]map[string]bool{
-	"core": {
-		"repositoryformatversion": true, "filemode": true, "bare": true,
-		"logallrefupdates": true, "ignorecase": true, "precomposeunicode": true,
-		"symlinks": true, "autocrlf": true, "eol": true, "safecrlf": true,
-		"compression": true, "loosecompression": true, "packedgitlimit": true,
-		"packedgitwindowsize": true, "bigfilethreshold": true,
-		"hidedotfiles": true,
-	},
-	"remote": {
-		"url": true, "fetch": true, "pushurl": true, "tagopt": true,
-		"prune": true, "prunetags": true, "mirror": true, "skipfetchall": true,
-	},
-	"branch": {
-		"remote": true, "merge": true, "rebase": true, "pushremote": true,
-		"mergeoptions": true, "vscode-merge-base": true,
-	},
-	"fetch":  {"prune": true, "prunetags": true, "writecommitgraph": true},
-	"pull":   {"ff": true, "rebase": true},
-	"gc":     {"auto": true, "autopacklimit": true, "autodetach": true, "pruneexpire": true, "reflogexpire": true, "reflogexpireunreachable": true, "writecommitgraph": true},
-	"status": {},
-	"advice": {},
-}
-
-// checkGitConfig inspects gitDir/config and refuses any section or key that
-// delegates configuration, object lookup or command execution outside the
-// repository (such as [include]/[includeIf], core.hooksPath, core.fsmonitor,
-// core.sshCommand, core.worktree, remote.*.uploadpack or ext:: helpers).
-func checkGitConfig(gitDir string) error {
-	raw, err := os.ReadFile(filepath.Join(gitDir, "config"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	// Do not globally join backslash-newlines before parsing comments: in Git's
-	// config syntax a '#' or ';' comment ends at the physical newline even if
-	// it ends with '\', whereas backslash-newlines inside values continue to
-	// the next line. Refusing backslash-continued lines outright avoids any
-	// parser discrepancy on a plain clone's .git/config.
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if strings.ContainsRune(text, 0) || strings.Contains(text, "\\\n") || strings.Contains(text, "\\\r") {
-		return errors.New("disallowed line continuation or NUL in .git/config")
-	}
-	section := ""
-	for i := 0; i < len(text); {
-		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
-			i++
-		}
-		if i >= len(text) {
-			break
-		}
-		switch text[i] {
-		case '#', ';':
-			for i < len(text) && text[i] != '\n' {
-				i++
-			}
-		case '[':
-			i++
-			start := i
-			inQuote := false
-			for i < len(text) && (inQuote || text[i] != ']') {
-				if text[i] == '\\' && inQuote && i+1 < len(text) {
-					i += 2
-					continue
-				}
-				switch text[i] {
-				case '"':
-					inQuote = !inQuote
-				case '\n':
-					return errors.New("malformed section header in .git/config")
-				}
-				i++
-			}
-			if i >= len(text) || text[i] != ']' {
-				return errors.New("unclosed section header in .git/config")
-			}
-			header := strings.TrimSpace(text[start:i])
-			i++ // consume ']'
-			name := header
-			if j := strings.IndexAny(header, " \t.\""); j >= 0 {
-				name = header[:j]
-			}
-			section = strings.ToLower(strings.TrimSpace(name))
-			if _, ok := allowedGitKeys[section]; !ok {
-				return fmt.Errorf("disallowed [%s] section in .git/config", section)
-			}
-		default:
-			if section == "" {
-				return errors.New("key outside section in .git/config")
-			}
-			start := i
-			for i < len(text) && ((text[i] >= 'a' && text[i] <= 'z') || (text[i] >= 'A' && text[i] <= 'Z') || (text[i] >= '0' && text[i] <= '9') || text[i] == '-') {
-				i++
-			}
-			if i == start {
-				return errors.New("malformed key in .git/config")
-			}
-			key := strings.ToLower(text[start:i])
-			allowed := allowedGitKeys[section]
-			if len(allowed) > 0 && !allowed[key] {
-				return fmt.Errorf("disallowed %s.%s in .git/config", section, key)
-			}
-			for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
-				i++
-			}
-			val := ""
-			if i < len(text) && text[i] == '=' {
-				i++
-				for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
-					i++
-				}
-				var decoded strings.Builder
-				inQuote := false
-				trailingSpace := 0
-				for i < len(text) && text[i] != '\n' {
-					if !inQuote && (text[i] == '#' || text[i] == ';') {
-						break
-					}
-					if text[i] == '\\' {
-						if i+1 >= len(text) {
-							return errors.New("dangling escape in .git/config")
-						}
-						trailingSpace = 0
-						switch text[i+1] {
-						case '\\', '"':
-							decoded.WriteByte(text[i+1])
-						case 'n':
-							decoded.WriteByte('\n')
-						case 't':
-							decoded.WriteByte('\t')
-						case 'b':
-							decoded.WriteByte('\b')
-						default:
-							return errors.New("unsupported escape in .git/config")
-						}
-						i += 2
-						continue
-					}
-					if text[i] == '"' {
-						inQuote = !inQuote
-						trailingSpace = 0
-						i++
-						continue
-					}
-					if !inQuote && (text[i] == ' ' || text[i] == '\t') {
-						trailingSpace++
-					} else {
-						trailingSpace = 0
-					}
-					decoded.WriteByte(text[i])
-					i++
-				}
-				if inQuote {
-					return errors.New("unclosed quote in .git/config")
-				}
-				s := decoded.String()
-				val = s[:len(s)-trailingSpace]
-			}
-			if section == "remote" && (key == "url" || key == "pushurl") {
-				lower := strings.ToLower(strings.TrimSpace(val))
-				if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "ssh://") && !strings.HasPrefix(lower, "git@") {
-					return fmt.Errorf("disallowed remote URL scheme in %s.%s", section, key)
-				}
-			}
-		}
-	}
-	return nil
-}
 
 // precheck validates the installation before any change.
 func (o *Options) precheck() error {
@@ -406,36 +195,6 @@ func (o *Options) precheck() error {
 	if err := s.Validate(); err != nil {
 		o.Log.PlainErr(err.Error())
 		return fail("invalid installation settings")
-	}
-	gitDir := filepath.Join(s.SrcDir, ".git")
-	st, err := os.Lstat(gitDir)
-	if err != nil {
-		return fail("no source checkout at %s", s.SrcDir)
-	}
-	// Root's git reads its objects, refs and configuration from wherever .git
-	// points. A linked worktree or submodule (.git a "gitdir:" file), a shared
-	// object store (commondir or objects/info/alternates), or an external
-	// config/hook indirection keeps them outside the tree checked below, where
-	// the service account might rewrite them. Only a plain repository whose
-	// Git data lives entirely inside the checkout is built as root.
-	if !st.IsDir() {
-		return fail("%s is not a directory (a linked worktree or submodule?) — the updater only builds a plain clone whose Git data lives inside it; re-clone %s", gitDir, s.SrcDir)
-	}
-	for _, rel := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "config.worktree"} {
-		if _, err := os.Lstat(filepath.Join(gitDir, rel)); !errors.Is(err, os.ErrNotExist) {
-			return fail("%s shares or redirects its Git data through %s — the updater only builds a plain clone whose Git data lives inside it; re-clone %s", gitDir, rel, s.SrcDir)
-		}
-	}
-	if err := checkGitConfig(gitDir); err != nil {
-		return fail("%s has an unsafe Git configuration (%v) — the updater only builds a plain clone whose Git data lives inside it; re-clone %s", gitDir, err, s.SrcDir)
-	}
-	// Root fetches, merges and builds the checkout (its Makefile, its hooks,
-	// its configuration); the service account must not be able to change it.
-	if p, err := install.WritableBy(s.SrcDir, s.AppUser); err != nil || p != "" {
-		if err != nil {
-			return fail("cannot inspect the source checkout %s: %v", s.SrcDir, err)
-		}
-		return fail("%s is writable by %s, and the updater builds the checkout as root — make %s root-owned (chown -R root:root %s) and review it", p, s.AppUser, s.SrcDir, s.SrcDir)
 	}
 	if st, err := os.Stat(s.AppDir); err != nil || !st.IsDir() {
 		return fail("no installed application at %s — run bootstrap first", s.AppDir)
@@ -464,9 +223,8 @@ func (o *Options) precheck() error {
 	return nil
 }
 
-// Run is stage one: lock, fetch/verify or build the candidate, hand off.
+// Run is stage one: lock, fetch and verify the signed release, hand off.
 func Run(ctx context.Context, o Options) error {
-	fromSource := o.FromSource || o.Build != nil || os.Getenv("PAGES_FROM_SOURCE") == "1"
 	o.defaults()
 	s := o.Settings
 	if err := o.precheck(); err != nil {
@@ -479,30 +237,19 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return fail("another Pages update is running for %s", s.AppDir)
 	}
-	locked := true
-	defer func() {
-		if locked {
-			lock.Close()
-		}
-	}()
-	if !fromSource {
-		return o.runSignedRelease(ctx, lock, &locked)
+	defer func() { _ = lock.Close() }()
+
+	tag, err := o.selectTag(ctx)
+	if err != nil {
+		return err
 	}
-	if !o.NoPull {
-		o.Log.Plain("Fetching latest")
-		if _, err := o.git(ctx, "fetch", "--quiet", "origin"); err != nil {
-			return fail("git fetch failed: %v", err)
-		}
-		branch, _ := o.git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
-		if branch == "" || branch == "HEAD" {
-			branch = "main"
-		}
-		if _, err := o.Runner.Run(ctx, runner.Cmd{Name: "git", Args: []string{"-C", s.SrcDir, "merge", "--ff-only", "origin/" + branch}, Env: gitEnv(), Stdout: o.Log.Out, Stderr: o.Log.Err}); err != nil {
-			return fail("fast-forward failed — resolve the source checkout first")
-		}
+	deployed := o.deployedVersion(ctx)
+	if cur, ok := ParseVersion(deployed); ok && !o.AllowDowngrade && tag.Compare(cur) < 0 {
+		return fail("%s: %s is older than the deployed %s (pass --allow-downgrade to roll back on purpose)", ErrDowngrade, tag, cur)
 	}
+
 	if !o.Yes && o.Interactive {
-		fmt.Fprint(o.Log.Out, "Build and activate a new release? [y/N] ")
+		fmt.Fprintf(o.Log.Out, "Install and activate release %s (deployed: %s)? [y/N] ", tag, deployed)
 		answer, _ := bufio.NewReader(o.Stdin).ReadString('\n')
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "y", "yes":
@@ -510,24 +257,28 @@ func Run(ctx context.Context, o Options) error {
 			return fail("aborted")
 		}
 	}
-	o.Log.Plain("Building release")
+
+	fetched, err := o.fetchVerified(ctx, tag, deployed)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = fetched.BinaryFile.Close() }()
+	o.Log.Plain(fmt.Sprintf("Verified %s (commit %.12s)", tag, fetched.Manifest.Commit))
+
 	candidate, err := os.MkdirTemp(s.ReleaseRoot(), ".candidate.")
 	if err != nil {
 		return err
 	}
-	handed := false
+	// A successful handoff activates the candidate (or never returns); on any
+	// failure nothing may be left behind.
+	activated := false
 	defer func() {
-		if !handed {
+		if !activated {
 			_ = os.RemoveAll(candidate)
 		}
 	}()
-	if err := os.Chmod(candidate, 0o755); err != nil {
-		return err
-	}
-	bin := filepath.Join(candidate, install.BinaryName)
-	if err := o.Build(ctx, s.SrcDir, bin); err != nil {
-		o.Log.PlainErr(err.Error())
-		return fail("build failed — installed service untouched")
+	if err := copyFromFD(fetched.BinaryFile, filepath.Join(candidate, install.BinaryName), fetched.BinarySHA256); err != nil {
+		return fail("installing verified binary: %v — installed service untouched", err)
 	}
 	// The candidate stays root's: the handoff below executes its binary as
 	// root, and so does every later `sudo pages …` once it is the active
@@ -538,75 +289,68 @@ func Run(ctx context.Context, o Options) error {
 		return fail("refusing to hand off to the candidate: %v", err)
 	}
 	// The candidate takes its own lock; release ours first so the handoff
-	// never deadlocks against itself.
-	lock.Close()
-	locked = false
-	handed = true
+	// never deadlocks against itself. Handoff may exec, which skips the
+	// deferred cleanup: fetchVerified has already removed its staging files.
+	_ = fetched.BinaryFile.Close()
+	_ = lock.Close()
 	if err := o.Handoff(ctx, trusted, candidate); err != nil {
-		_ = os.RemoveAll(candidate)
 		return err
 	}
+	activated = true
 	return nil
 }
 
 func (o *Options) downloader() *Downloader {
 	if o.HTTPClient != nil {
-		return &Downloader{Client: o.HTTPClient}
+		return &Downloader{Client: o.HTTPClient, Token: o.GitHubToken}
 	}
-	return NewDownloader()
+	return NewDownloader(o.GitHubToken)
 }
 
-func (o *Options) runSignedRelease(ctx context.Context, lock *os.File, locked *bool) error {
-	s := o.Settings
-	dl := o.downloader()
-
-	var (
-		tag Tag
-		err error
-	)
+// selectTag is the release to install: --tag, else the latest published one.
+func (o *Options) selectTag(ctx context.Context) (Tag, error) {
 	if o.Tag != "" {
-		tag, err = ParseTag(o.Tag)
+		tag, err := ParseTag(o.Tag)
 		if err != nil {
-			return fail("%v", err)
+			return Tag{}, fail("%v", err)
 		}
-	} else {
-		o.Log.Plain("Checking latest release")
-		tag, err = dl.LatestTag(ctx, o.ReleaseLatestURL)
-		if err != nil {
-			return fail("could not determine latest release: %v", err)
-		}
+		return tag, nil
 	}
-	if cur, ok := ParseVersion(o.CurrentVersion); ok && !o.AllowDowngrade && tag.Compare(cur) < 0 {
-		return fail("%s: %s is older than the running %s (pass --allow-downgrade to roll back on purpose)", ErrDowngrade, tag, cur)
+	o.Log.Plain("Checking latest release")
+	tag, err := o.downloader().LatestTag(ctx, o.ReleaseLatestURL)
+	if err != nil {
+		return Tag{}, fail("could not determine the latest release: %v", err)
 	}
+	return tag, nil
+}
 
-	if !o.NoPull {
-		o.Log.Plain("Fetching release tags")
-		if _, err := o.git(ctx, "fetch", "--quiet", "--force", "--tags", "origin"); err != nil {
-			return fail("git fetch failed: %v", err)
+// deployedVersion is the version of the active release, asked of its binary:
+// the process running this may be another one (the scripts/update.sh bridge
+// runs the release it just downloaded). A binary root should not execute, or
+// a legacy install without one, falls back to this process's own version.
+func (o *Options) deployedVersion(ctx context.Context) string {
+	if o.CurrentVersion != "" {
+		return o.CurrentVersion
+	}
+	if bin, err := install.TrustedFile(o.Settings.Binary()); err == nil {
+		out, err := runner.Output(ctx, o.Runner, runner.Cmd{Name: bin, Args: []string{"version"}})
+		if f := strings.Fields(out); err == nil && len(f) >= 2 && f[0] == "pages" {
+			return f[1]
 		}
 	}
-	commit, err := o.git(ctx, "rev-parse", "--verify", "refs/tags/"+tag.String()+"^{commit}")
-	commit = strings.TrimSpace(commit)
-	if err != nil || !commitSHARE.MatchString(commit) {
-		return fail("tag %s is not in %s", tag, s.SrcDir)
-	}
+	return version.Version
+}
 
-	if !o.Yes && o.Interactive {
-		fmt.Fprintf(o.Log.Out, "Install and activate release %s? [y/N] ", tag)
-		answer, _ := bufio.NewReader(o.Stdin).ReadString('\n')
-		switch strings.ToLower(strings.TrimSpace(answer)) {
-		case "y", "yes":
-		default:
-			return fail("aborted")
-		}
-	}
-
+// fetchVerified downloads tag (or loads the stage scripts/update.sh already
+// downloaded) and verifies every signature and digest. The returned open file
+// is the verified binary; the staging directory is already gone.
+func (o *Options) fetchVerified(ctx context.Context, tag Tag, deployed string) (*Fetched, error) {
+	dl := o.downloader()
 	verifier := o.Verifier
 	if verifier == nil {
 		cosignBin, err := EnsureCosign(ctx, dl, o.CosignCacheDir, o.Arch)
 		if err != nil {
-			return fail("%v", err)
+			return nil, fail("%v", err)
 		}
 		verifier = &Cosign{
 			Bin:     cosignBin,
@@ -614,72 +358,31 @@ func (o *Options) runSignedRelease(ctx context.Context, lock *os.File, locked *b
 			TUFRoot: filepath.Join(o.CosignCacheDir, "tuf"),
 		}
 	}
-
 	var fetched *Fetched
+	var err error
 	if o.VerifiedStageDir != "" {
 		o.Log.Plain("Verifying staged release " + tag.String())
-		fetched, err = LoadVerified(ctx, verifier, o.VerifiedStageDir, tag, o.Arch, commit)
+		fetched, err = LoadVerified(ctx, verifier, o.VerifiedStageDir, tag, o.Arch)
 	} else {
 		o.Log.Plain("Downloading and verifying release " + tag.String())
 		stage, serr := os.MkdirTemp("", "pages-release-")
 		if serr != nil {
-			return serr
+			return nil, serr
 		}
 		defer func() { _ = os.RemoveAll(stage) }()
-		if serr := EnsurePrivateDir(stage); serr != nil {
-			return fail("%v", serr)
-		}
 		fetched, err = FetchRelease(ctx, dl, verifier, FetchOptions{
 			Tag:            tag,
 			Arch:           o.Arch,
 			Dir:            stage,
 			BaseURL:        o.ReleaseBaseURL,
-			Current:        o.CurrentVersion,
+			Current:        deployed,
 			AllowDowngrade: o.AllowDowngrade,
-			Commit:         commit,
 		})
 	}
 	if err != nil {
-		o.Log.PlainErr(err.Error())
-		return fail("%v — installed service untouched", err)
+		return nil, fail("%v — installed service untouched", err)
 	}
-	defer func() { _ = fetched.BinaryFile.Close() }()
-
-	if _, err := o.git(ctx, "checkout", "--quiet", "--detach", "refs/tags/"+tag.String()); err != nil {
-		return fail("git checkout %s failed: %v — installed service untouched", tag, err)
-	}
-
-	candidate, err := os.MkdirTemp(s.ReleaseRoot(), ".candidate.")
-	if err != nil {
-		return err
-	}
-	handed := false
-	defer func() {
-		if !handed {
-			_ = os.RemoveAll(candidate)
-		}
-	}()
-	if err := os.Chmod(candidate, 0o755); err != nil {
-		return err
-	}
-	bin := filepath.Join(candidate, install.BinaryName)
-	if err := copyFromFD(fetched.BinaryFile, bin, fetched.BinarySHA256); err != nil {
-		return fail("installing verified binary: %v — installed service untouched", err)
-	}
-	_ = fetched.BinaryFile.Close()
-
-	trusted, err := trustedCandidate(candidate)
-	if err != nil {
-		return fail("refusing to hand off to the candidate: %v", err)
-	}
-	lock.Close()
-	*locked = false
-	handed = true
-	if err := o.Handoff(ctx, trusted, candidate); err != nil {
-		_ = os.RemoveAll(candidate)
-		return err
-	}
-	return nil
+	return fetched, nil
 }
 
 // trustedCandidate makes the candidate directory and its binary 0755 and
@@ -711,7 +414,7 @@ func Activate(ctx context.Context, o Options, candidate string) (err error) {
 	o.defaults()
 	s := o.Settings
 	if dir := os.Getenv("PAGES_UPDATE_SHIM_DIR"); strings.HasPrefix(dir, os.TempDir()+"/pages-update-") {
-		_ = os.RemoveAll(dir) // the scripts/update.sh bootstrap build has done its job
+		_ = os.RemoveAll(dir) // the scripts/update.sh download has done its job
 	}
 	if err := o.precheck(); err != nil {
 		_ = os.RemoveAll(candidate)
@@ -720,6 +423,10 @@ func Activate(ctx context.Context, o Options, candidate string) (err error) {
 	root, _ := resolveMissing(s.ReleaseRoot())
 	if c, cerr := resolveMissing(candidate); cerr != nil || filepath.Dir(c) != root || !strings.HasPrefix(filepath.Base(c), ".candidate.") {
 		return fail("refusing to activate %s: not a candidate under %s", candidate, s.ReleaseRoot())
+	}
+	if o.FromSource {
+		_ = os.RemoveAll(candidate)
+		return fail("%s; installed service untouched", ErrSourceBuild)
 	}
 	if _, err := trustedCandidate(candidate); err != nil {
 		_ = os.RemoveAll(candidate)
@@ -765,15 +472,12 @@ func (a *activation) run(ctx context.Context) error {
 	if err := o.appCommand(ctx, a.candidate, bin, "check-migrations"); err != nil {
 		return fail("migration compatibility check failed — installed service untouched")
 	}
-	sha, err := o.git(ctx, "rev-parse", "--short", "HEAD")
-	if err != nil || sha == "" {
-		sha = "unknown"
-	}
-	stamp := o.Now().UTC().Format("20060102T150405Z")
+	now := o.Now()
 
 	// Snapshot the small installed control files and inspect the active
 	// installation before fencing writes or running migrations.
 	// Release contents are retained; mutable paths live outside releases.
+	var err error
 	if a.recovery, err = os.MkdirTemp(s.ReleaseRoot(), ".recovery."); err != nil {
 		return err
 	}
@@ -786,7 +490,7 @@ func (a *activation) run(ctx context.Context) error {
 	}
 	legacy := !isSymlink(s.AppDir)
 	if legacy {
-		a.previous = filepath.Join(s.ReleaseRoot(), fmt.Sprintf("legacy-%s-%d", stamp, os.Getpid()))
+		a.previous = filepath.Join(s.ReleaseRoot(), install.ReleaseName("legacy", now))
 		if exists(s.SharedAssets()) {
 			return fail("%s already exists; reconcile it before converting the legacy install", s.SharedAssets())
 		}
@@ -822,7 +526,7 @@ func (a *activation) run(ctx context.Context) error {
 	if err := o.appCommand(ctx, a.candidate, bin, "migrate"); err != nil {
 		return fail("migrations failed — installed service untouched")
 	}
-	a.release = filepath.Join(s.ReleaseRoot(), fmt.Sprintf("%s-%s-%d", sha, stamp, os.Getpid()))
+	a.release = filepath.Join(s.ReleaseRoot(), install.ReleaseName(version.Version, now))
 	if err := o.Rename(a.candidate, a.release); err != nil {
 		return err
 	}
@@ -916,20 +620,19 @@ func (a *activation) run(ctx context.Context) error {
 	return nil
 }
 
-// syncMotd keeps the login banner in sync with deploy/motd: boxes
-// bootstrapped before the banner existed kept the image's motd. It reads the
-// root-owned source checkout the release was built from; nonfatal, the
-// release is already active.
+// syncMotd keeps the login banner in sync with the deploy/motd embedded in
+// this binary: boxes bootstrapped before the banner existed kept the image's
+// motd. Nonfatal, the release is already active.
 func (a *activation) syncMotd() {
 	o := a.o
-	want, err := os.ReadFile(filepath.Join(o.Settings.SrcDir, "deploy", "motd"))
+	want, err := install.Motd()
 	if err != nil {
 		return
 	}
-	if have, err := os.ReadFile(o.MotdFile); err == nil && string(have) == string(want) {
+	if have, err := os.ReadFile(o.MotdFile); err == nil && string(have) == want {
 		return
 	}
-	if err := install.WriteFileAtomic(o.MotdFile, want, 0o644); err != nil {
+	if err := install.WriteFileAtomic(o.MotdFile, []byte(want), 0o644); err != nil {
 		o.Log.PlainErr("could not install the login banner to " + o.MotdFile)
 		return
 	}
@@ -1098,15 +801,6 @@ func (o *Options) systemctl(ctx context.Context, args ...string) error {
 	return err
 }
 
-// makeBuild is the production builder: the checkout's own Makefile, which
-// stamps the version and sets GOTOOLCHAIN=auto (a stock Fedora golang is
-// usually older than go.mod's pin and its go.env says GOTOOLCHAIN=local).
-func (o *Options) makeBuild(ctx context.Context, src, out string) error {
-	env := append(os.Environ(), "GOTOOLCHAIN=auto")
-	_, err := o.Runner.Run(ctx, runner.Cmd{Name: "make", Args: []string{"-C", src, "build", "BIN=" + out}, Env: env, Stdout: o.Log.Out, Stderr: o.Log.Err})
-	return err
-}
-
 func (o *Options) chownUser(ctx context.Context, path string, recursive bool) error {
 	args := []string{}
 	if recursive {
@@ -1120,7 +814,7 @@ func (o *Options) chownUser(ctx context.Context, path string, recursive bool) er
 }
 
 func execHandoff(_ context.Context, binary, candidate string) error {
-	env := append(os.Environ(), "PAGES_UPDATE_NO_PULL=1", "PAGES_UPDATE_YES=1")
+	env := append(os.Environ(), "PAGES_UPDATE_YES=1")
 	return syscall.Exec(binary, []string{binary, "update", "--activate", candidate}, env)
 }
 

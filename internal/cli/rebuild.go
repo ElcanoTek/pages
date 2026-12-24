@@ -3,10 +3,12 @@
 
 package cli
 
+import "github.com/ElcanoTek/pages/internal/ops/update"
+
 func init() {
 	Register(&Command{
-		Name:    "rebuild",
-		Summary: "build and activate the current checkout without fetching (same checks and rollback as update)",
-		Run:     func(args []string) int { return runUpdate("rebuild", args, true) },
+		Name:   "rebuild",
+		Hidden: true, // removed; it stays only to say what replaced it
+		Run:    func([]string) int { return Fail("rebuild", "%s", update.ErrSourceBuild) },
 	})
 }
