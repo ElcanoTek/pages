@@ -269,8 +269,11 @@ deployed client pages load it from that URL. It is deliberately outside
 Prefer the standard library or a small piece of owned code to a new module;
 add a dependency only when it clearly earns its place. Dependabot proposes
 updates daily, after a cooldown of 7 days (3 for patch releases), with minor
-and patch grouped ([`.github/dependabot.yml`](.github/dependabot.yml)); a human
-merges those routine refreshes once CI is green so drift stays small.
+and patch grouped and majors separate
+([`.github/dependabot.yml`](.github/dependabot.yml)); Dependabot PRs (both
+routine minor+patch refreshes and major version bumps) are merged routinely
+once CI is green and Codex review is clean — either by a human or by the
+pre-authorized on-duty production-support sweep — so drift stays small.
 Out-of-cycle manual bumps are merged only when the bump earns it — a security
 fix whose code path we use, a security scanner update (such as CodeQL), or a
 specific commit we need. The `go` directive in `go.mod` is moved by hand
